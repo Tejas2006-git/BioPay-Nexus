@@ -424,6 +424,50 @@ router.post('/evidence', requireAuth, (req, res) => {
   });
 });
 
+router.delete('/evidence/:id', requireAuth, (req, res) => {
+  const row = db.prepare('SELECT id, user_id, title FROM fraud_evidence WHERE id = ?').get(req.params.id);
+  if (!row) {
+    return res.status(404).json({ error: 'Evidence record not found.' });
+  }
+  if (req.user.role !== 'admin' && row.user_id !== req.user.id) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+  db.prepare('DELETE FROM fraud_evidence WHERE id = ?').run(row.id);
+  logAudit(req.user.id, 'FRAUD_EVIDENCE_DELETED', `evidence:${row.id}`, { title: row.title }, req.ip);
+  res.json({ message: 'Evidence record deleted.' });
+});
+
+// MERCHANT / VPA REPUTATION (based on actual SQLite records)
+router.get('/reputation', requireAuth, (req, res) => {
+  const upi = String(req.query.upiId || '').trim().toLowerCase();
+  if (!upi) {
+    return res.status(400).json({ error: 'upiId query parameter is required.' });
+  }
+
+  const evidenceCount = db.prepare('SELECT COUNT(*) as cnt FROM fraud_evidence WHERE LOWER(upi_id) = ?').get(upi)?.cnt || 0;
+  const txnRows = db.prepare('SELECT status, risk_level FROM transactions WHERE LOWER(upi_id) = ?').all(upi);
+  const highRiskCount = txnRows.filter((t) => t.risk_level === 'high').length;
+  const passport = db.prepare('SELECT verification_status FROM payee_passports WHERE LOWER(upi_id) = ?').get(upi);
+
+  let reputationStatus = 'No History Available';
+  if (evidenceCount > 0 || passport?.verification_status === 'flagged') {
+    reputationStatus = 'Reported Suspicious';
+  } else if (highRiskCount > 0) {
+    reputationStatus = 'Caution';
+  } else if (txnRows.length > 0) {
+    reputationStatus = 'Limited History';
+  }
+
+  res.json({
+    upiId: upi,
+    reputationStatus,
+    evidenceReports: evidenceCount,
+    recordedTransactions: txnRows.length,
+    highRiskFlags: highRiskCount,
+    note: 'Derived strictly from local BioPay Nexus records. Not a real-world bank rating.',
+  });
+});
+
 // 6. SMART SUBSCRIPTION WATCHDOG
 router.get('/subscriptions', requireAuth, (req, res) => {
   const subs = db.prepare('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY next_renewal_date ASC').all(req.user.id);

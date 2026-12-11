@@ -106,6 +106,8 @@ export const api = {
   analyzeScamMessage: (payload) => request('/trust/scam-analyze', { method: 'POST', body: JSON.stringify(payload) }),
   getEvidenceVault: () => request('/trust/evidence'),
   saveEvidence: (payload) => request('/trust/evidence', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteEvidence: (id) => request(`/trust/evidence/${id}`, { method: 'DELETE' }),
+  getVpaReputation: (upiId) => request(`/trust/reputation?upiId=${encodeURIComponent(upiId)}`),
   getSubscriptions: () => request('/trust/subscriptions'),
   addSubscription: (payload) => request('/trust/subscriptions', { method: 'POST', body: JSON.stringify(payload) }),
   updateSubscriptionStatus: (id, status) => request(`/trust/subscriptions/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
