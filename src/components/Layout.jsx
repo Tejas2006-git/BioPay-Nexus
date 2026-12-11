@@ -8,6 +8,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { api } from '../utils/api';
+import BioPayVoice from './BioPayVoice';
 
 export default function Layout({ children, title }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -259,6 +260,9 @@ export default function Layout({ children, title }) {
           );
         })}
       </nav>
+
+      {/* BioPay Voice Assistant */}
+      <BioPayVoice />
     </div>
   );
 }
