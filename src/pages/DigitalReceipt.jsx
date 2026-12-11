@@ -1,33 +1,27 @@
-import { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import {
   CheckCircle, XCircle, Clock, Shield, Download, Printer,
-  Share2, ArrowLeft, Zap, Copy, Check, QrCode, FileText,
-  Lock, ExternalLink, AlertTriangle, Fingerprint
+  ArrowLeft, Zap, Copy, Check, QrCode, FileText, AlertTriangle, Fingerprint
 } from 'lucide-react';
 import { format } from 'date-fns';
+import { jsPDF } from 'jspdf';
 import Layout from '../components/Layout';
-import { getTransactions } from '../utils/storage';
+import { api } from '../utils/api';
 
 export default function DigitalReceipt() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [transaction, setTransaction] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const receiptRef = useRef(null);
 
   useEffect(() => {
-    const list = getTransactions();
-    const found = list.find(t => t.id === id);
-    if (found) {
-      setTransaction(found);
-    } else {
-      // If direct access with unknown id, check for first transaction or demo fallback
-      if (list.length > 0) {
-        setTransaction(list[0]);
-      }
-    }
+    setLoading(true);
+    api.getTransaction(id)
+      .then((res) => setTransaction(res.transaction))
+      .catch(() => setTransaction(null))
+      .finally(() => setLoading(false));
   }, [id]);
 
   const handleCopyId = () => {
@@ -37,285 +31,178 @@ export default function DigitalReceipt() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
-
-  const handleDownload = () => {
+  const handleDownloadPDF = () => {
     if (!transaction) return;
-    setDownloading(true);
+    const doc = new jsPDF();
 
-    const receiptContent = `
-============================================================
-              BIOPAY NEXUS - DIGITAL PAYMENT RECEIPT        
-============================================================
-* SIMULATED FINANCIAL TRANSACTION DEMO (NOT A REAL BANK TXN) *
+    doc.setFillColor(5, 13, 31);
+    doc.rect(0, 0, 210, 42, 'F');
+    doc.setTextColor(0, 245, 255);
+    doc.setFontSize(20);
+    doc.text('BIOPAY NEXUS — DIGITAL RECEIPT', 14, 20);
+    doc.setTextColor(255, 200, 50);
+    doc.setFontSize(10);
+    doc.text('DEMO TRANSACTION — NOT A REAL BANK PAYMENT', 14, 30);
 
-Transaction ID   : ${transaction.id}
-Date & Time      : ${transaction.date ? new Date(transaction.date).toLocaleString('en-IN') : 'N/A'}
-Status           : ${transaction.status?.toUpperCase() || 'SUCCESS'}
-Payment Type     : ${transaction.type || 'Simulated Payment'}
+    doc.setTextColor(20, 20, 20);
+    doc.setFontSize(12);
+    const lines = [
+      ['Transaction ID', transaction.id],
+      ['Date & Time', transaction.date ? new Date(transaction.date).toLocaleString('en-IN') : 'N/A'],
+      ['Status', String(transaction.status || '').toUpperCase()],
+      ['Payment Mode', transaction.paymentMode || 'SIMULATED'],
+      ['Recipient', transaction.recipient || 'N/A'],
+      ['UPI ID', transaction.upiId || 'N/A'],
+      ['Amount', `INR ${Number(transaction.amount || 0).toLocaleString('en-IN')}`],
+      ['Transaction Type', transaction.type || 'Fee Payment'],
+      ['Invoice Number', transaction.invoiceNo || 'N/A'],
+      ['FeeProof Status', transaction.feeProofStatus || 'UNSIGNED'],
+      ['Auth Method', transaction.authMethod || 'NON-BIOMETRIC'],
+      ['FraudShield Risk', `${transaction.riskScore ?? 0}/100 (${String(transaction.riskLevel || 'low').toUpperCase()})`],
+      ['Gateway Reference', transaction.gatewayReference || 'None (Simulated Mode)'],
+    ];
 
------------------------ DETAILS ----------------------------
-Recipient        : ${transaction.recipient || 'N/A'}
-Beneficiary UPI  : ${transaction.upiId || 'N/A'}
-Invoice Number   : ${transaction.invoiceNo || 'N/A'}
-Amount Paid      : INR ${Number(transaction.amount || 0).toLocaleString('en-IN')}
+    let y = 56;
+    lines.forEach(([label, val]) => {
+      doc.setFont(undefined, 'bold');
+      doc.text(`${label}:`, 14, y);
+      doc.setFont(undefined, 'normal');
+      doc.text(String(val), 72, y);
+      y += 9;
+    });
 
-------------------- SECURITY & VERIFICATION ---------------
-Authentication   : WebAuthn / FIDO2 Device Biometric Verified
-Risk Level       : ${(transaction.riskLevel || 'low').toUpperCase()}
-Biometric Vault  : Client-Side Only (Zero biometric data stored)
-Simulation Mode  : Hackathon Demonstration Protocol
-============================================================
-Thank you for using BioPay Nexus Smart Fee Payment Platform!
-============================================================
-    `.trim();
+    doc.setFontSize(9);
+    doc.setTextColor(110, 110, 110);
+    doc.text('Generated by BioPay Nexus (Team Tech Spark) — Simulated FinTech Prototype.', 14, y + 12);
+    doc.text('Zero biometric templates stored. No real bank or UPI transfer occurred.', 14, y + 18);
 
-    const blob = new Blob([receiptContent], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `BioPay_Receipt_${transaction.id}.txt`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    setTimeout(() => setDownloading(false), 800);
+    doc.save(`BioPay_Receipt_${transaction.id}.pdf`);
   };
+
+  if (loading) {
+    return (
+      <Layout title="Digital Receipt">
+        <div className="py-16 text-center text-white/50 text-sm">Loading receipt...</div>
+      </Layout>
+    );
+  }
 
   if (!transaction) {
     return (
       <Layout title="Digital Receipt">
-        <div className="max-w-md mx-auto text-center py-16">
-          <div className="w-16 h-16 rounded-2xl bg-white/5 flex items-center justify-center mx-auto mb-4 text-white/40">
-            <FileText className="w-8 h-8" />
-          </div>
-          <h2 className="text-xl font-bold text-white mb-2">Receipt Not Found</h2>
-          <p className="text-white/50 text-sm mb-6">
-            We couldn't locate a transaction with ID <span className="font-mono text-cyan-400">{id}</span>.
-          </p>
-          <div className="flex justify-center gap-3">
-            <button onClick={() => navigate('/transaction-history')} className="btn-secondary text-sm py-2.5 px-4">
-              View All Transactions
-            </button>
-            <button onClick={() => navigate('/dashboard')} className="btn-primary text-sm py-2.5 px-4">
-              Dashboard
-            </button>
-          </div>
+        <div className="max-w-md mx-auto text-center py-16 space-y-4">
+          <FileText className="w-12 h-12 text-white/30 mx-auto" />
+          <h2 className="text-xl font-bold text-white">Receipt Not Found</h2>
+          <button onClick={() => navigate('/transaction-history')} className="btn-primary text-sm py-2.5 px-5">
+            Back to TrustLedger
+          </button>
         </div>
       </Layout>
     );
   }
 
-  const isSuccess = transaction.status === 'success';
+  const isSuccess = transaction.status === 'successful';
   const isPending = transaction.status === 'pending';
 
   return (
     <Layout title="Digital Receipt">
       <div className="max-w-2xl mx-auto space-y-6">
-        {/* Navigation bar */}
         <div className="flex items-center justify-between">
-          <button
-            onClick={() => navigate('/transaction-history')}
-            className="text-xs sm:text-sm text-white/60 hover:text-white flex items-center gap-1.5 transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" /> Back to History
+          <button onClick={() => navigate('/transaction-history')} className="text-xs sm:text-sm text-white/60 hover:text-white flex items-center gap-1.5">
+            <ArrowLeft className="w-4 h-4" /> Back to TrustLedger
           </button>
           <div className="flex items-center gap-2">
-            <button
-              onClick={handlePrint}
-              className="btn-secondary py-2 px-3 text-xs flex items-center gap-1.5"
-              title="Print Receipt"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Print</span>
+            <button onClick={() => window.print()} className="btn-secondary py-2 px-3 text-xs flex items-center gap-1.5">
+              <Printer className="w-3.5 h-3.5" /> Print
             </button>
-            <button
-              onClick={handleDownload}
-              disabled={downloading}
-              className="btn-primary py-2 px-4 text-xs flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {downloading ? 'Downloading...' : 'Download Receipt'}
+            <button onClick={handleDownloadPDF} className="btn-primary py-2 px-4 text-xs flex items-center gap-1.5">
+              <Download className="w-3.5 h-3.5" /> Download PDF
             </button>
           </div>
         </div>
 
-        {/* Demo Disclaimer Banner */}
-        <div className="bg-yellow-500/10 border border-yellow-500/20 rounded-xl px-4 py-2.5 flex items-center gap-2.5 text-xs text-yellow-400">
-          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-          <span>
-            <strong>Simulated Transaction Voucher:</strong> Demo purposes only. No actual banking or UPI settlement took place.
-          </span>
+        {/* Mandatory Demo Banner */}
+        <div className="bg-yellow-500/15 border border-yellow-500/40 rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs text-yellow-300 font-semibold">
+          <AlertTriangle className="w-4 h-4 flex-shrink-0 text-yellow-400" />
+          <span>DEMO TRANSACTION — NOT A REAL BANK PAYMENT. Simulated FinTech voucher only.</span>
         </div>
 
-        {/* Printable Receipt Card */}
-        <div
-          ref={receiptRef}
-          className="glass-card overflow-hidden border-gradient p-6 sm:p-8 relative bg-gradient-to-b from-navy-900/90 to-navy-950/90 shadow-2xl"
-        >
-          {/* Subtle Watermark background */}
-          <div className="absolute right-4 bottom-4 opacity-5 pointer-events-none">
-            <Fingerprint className="w-64 h-64 text-cyan-400" />
-          </div>
-
-          {/* Receipt Header */}
+        <div className="glass-card border-gradient p-6 sm:p-8 relative bg-gradient-to-b from-navy-900/95 to-navy-950/95">
           <div className="border-b border-white/10 pb-6 mb-6">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center glow-cyan-sm">
-                  <Zap className="w-6 h-6 text-white" />
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center">
+                  <Zap className="w-5 h-5 text-white" />
                 </div>
                 <div>
-                  <h1 className="text-xl font-black text-white flex items-center gap-2">
-                    BioPay <span className="text-gradient">Nexus</span>
-                  </h1>
-                  <p className="text-xs text-cyan-400/80 font-mono tracking-wide">
-                    SECURE SMART FEE RECEIPT
-                  </p>
+                  <h1 className="text-xl font-black text-white">BioPay <span className="text-gradient">Nexus</span></h1>
+                  <p className="text-[11px] text-cyan-400 font-mono">TRUSTLEDGER DIGITAL RECEIPT</p>
                 </div>
               </div>
 
-              {/* Status Pill */}
               <div className="text-right">
                 {isSuccess ? (
-                  <div className="inline-flex items-center gap-1.5 bg-green-500/20 border border-green-500/40 text-green-400 px-3 py-1 rounded-full text-xs font-semibold">
-                    <CheckCircle className="w-3.5 h-3.5" />
-                    PAID (SIMULATED)
-                  </div>
+                  <span className="inline-flex items-center gap-1 bg-green-500/20 border border-green-500/40 text-green-400 px-3 py-1 rounded-full text-xs font-semibold">
+                    <CheckCircle className="w-3.5 h-3.5" /> SUCCESSFUL (SIMULATED)
+                  </span>
                 ) : isPending ? (
-                  <div className="inline-flex items-center gap-1.5 bg-yellow-500/20 border border-yellow-500/40 text-yellow-400 px-3 py-1 rounded-full text-xs font-semibold">
-                    <Clock className="w-3.5 h-3.5" />
-                    PROCESSING
-                  </div>
+                  <span className="inline-flex items-center gap-1 bg-yellow-500/20 border border-yellow-500/40 text-yellow-400 px-3 py-1 rounded-full text-xs font-semibold">
+                    <Clock className="w-3.5 h-3.5" /> PENDING
+                  </span>
                 ) : (
-                  <div className="inline-flex items-center gap-1.5 bg-red-500/20 border border-red-500/40 text-red-400 px-3 py-1 rounded-full text-xs font-semibold">
-                    <XCircle className="w-3.5 h-3.5" />
-                    FAILED
-                  </div>
+                  <span className="inline-flex items-center gap-1 bg-red-500/20 border border-red-500/40 text-red-400 px-3 py-1 rounded-full text-xs font-semibold">
+                    <XCircle className="w-3.5 h-3.5" /> FAILED
+                  </span>
                 )}
-                <div className="text-[11px] text-white/30 mt-1 font-mono">
+                <div className="text-[11px] text-white/40 mt-1 font-mono">
                   {transaction.date ? format(new Date(transaction.date), 'dd MMM yyyy, HH:mm:ss') : 'N/A'}
                 </div>
               </div>
             </div>
 
-            {/* Big Amount */}
-            <div className="mt-8 text-center bg-white/[0.02] border border-white/5 rounded-2xl p-5">
-              <div className="text-xs uppercase tracking-wider text-white/40 mb-1">Total Amount Paid</div>
-              <div className="text-3xl sm:text-4xl font-black text-white tracking-tight">
+            <div className="mt-6 text-center bg-white/[0.03] border border-white/5 rounded-2xl p-5">
+              <div className="text-xs uppercase tracking-wider text-white/40 mb-1">Simulated Amount</div>
+              <div className="text-3xl sm:text-4xl font-black text-white">
                 ₹{Number(transaction.amount || 0).toLocaleString('en-IN')}
               </div>
-              <div className="text-xs text-cyan-400/80 mt-1 flex items-center justify-center gap-1.5">
-                <Shield className="w-3.5 h-3.5" />
-                <span>WebAuthn Biometric Authenticated</span>
-              </div>
+              <div className="text-xs text-yellow-300 mt-1">DEMO TRANSACTION — NOT A REAL BANK PAYMENT</div>
             </div>
           </div>
 
-          {/* Details Table */}
-          <div className="space-y-4 text-xs sm:text-sm">
-            <div className="flex items-center justify-between py-2 border-b border-white/5">
-              <span className="text-white/40">Transaction ID</span>
-              <div className="flex items-center gap-1.5 font-mono text-white font-medium">
-                <span>{transaction.id}</span>
-                <button
-                  onClick={handleCopyId}
-                  className="p-1 hover:bg-white/10 rounded transition-colors text-white/40 hover:text-white"
-                  title="Copy ID"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
+          <div className="space-y-3 text-xs sm:text-sm">
+            {[
+              ['Transaction ID', (
+                <span className="flex items-center gap-1.5 font-mono">
+                  {transaction.id}
+                  <button onClick={handleCopyId} className="text-white/40 hover:text-white">
+                    {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                </span>
+              )],
+              ['Recipient', transaction.recipient],
+              ['UPI ID', <span className="font-mono text-cyan-400">{transaction.upiId || 'N/A'}</span>],
+              ['Invoice Number', <span className="font-mono">{transaction.invoiceNo || 'N/A'}</span>],
+              ['Payment Type', transaction.type],
+              ['Payment Mode', transaction.paymentMode || 'SIMULATED'],
+              ['FeeProof Status', transaction.feeProofStatus || 'UNSIGNED'],
+              ['Auth Method', <span className="flex items-center gap-1"><Fingerprint className="w-3.5 h-3.5 text-purple-400" /> {transaction.authMethod}</span>],
+              ['FraudShield Risk', <span className="flex items-center gap-1"><Shield className="w-3.5 h-3.5 text-cyan-400" /> {transaction.riskScore ?? 0}/100 ({transaction.riskLevel})</span>],
+              ['Gateway Reference', transaction.gatewayReference || 'None (Simulated Mode)'],
+            ].map(([label, val]) => (
+              <div key={label} className="flex items-center justify-between py-2 border-b border-white/5 gap-4">
+                <span className="text-white/40">{label}</span>
+                <span className="text-white font-medium text-right">{val}</span>
               </div>
-            </div>
-
-            <div className="flex items-center justify-between py-2 border-b border-white/5">
-              <span className="text-white/40">Beneficiary / Institution</span>
-              <span className="text-white font-semibold text-right">{transaction.recipient || 'N/A'}</span>
-            </div>
-
-            {transaction.upiId && (
-              <div className="flex items-center justify-between py-2 border-b border-white/5">
-                <span className="text-white/40">Recipient UPI ID</span>
-                <span className="font-mono text-cyan-400 text-right">{transaction.upiId}</span>
-              </div>
-            )}
-
-            {transaction.invoiceNo && transaction.invoiceNo !== 'N/A' && (
-              <div className="flex items-center justify-between py-2 border-b border-white/5">
-                <span className="text-white/40">Invoice / Reference No.</span>
-                <span className="font-mono text-white text-right">{transaction.invoiceNo}</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between py-2 border-b border-white/5">
-              <span className="text-white/40">Category / Type</span>
-              <span className="text-white text-right">{transaction.type || 'Standard Transfer'}</span>
-            </div>
-
-            <div className="flex items-center justify-between py-2 border-b border-white/5">
-              <span className="text-white/40">AI Risk Assessment</span>
-              <span className="capitalize font-medium text-right flex items-center gap-1">
-                <span className={`w-2 h-2 rounded-full ${
-                  transaction.riskLevel === 'high' ? 'bg-red-400' :
-                  transaction.riskLevel === 'medium' ? 'bg-yellow-400' : 'bg-green-400'
-                }`} />
-                {transaction.riskLevel || 'Low'} Risk Score
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between py-2 border-b border-white/5">
-              <span className="text-white/40">Auth Method</span>
-              <span className="text-white/90 text-right flex items-center gap-1.5 font-medium">
-                <Fingerprint className="w-3.5 h-3.5 text-purple-400" />
-                FIDO2 WebAuthn Passkey (Simulated)
-              </span>
-            </div>
-          </div>
-
-          {/* Security & Verification Footer */}
-          <div className="mt-8 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-14 h-14 bg-white/5 border border-white/10 rounded-xl flex items-center justify-center p-1.5">
-                <QrCode className="w-full h-full text-cyan-400" />
-              </div>
-              <div>
-                <div className="text-[11px] font-bold text-white uppercase tracking-wider">Cryptographic Proof</div>
-                <div className="text-[10px] text-white/40 font-mono mt-0.5">SHA256: {transaction.id.slice(-6)}...VERIFIED</div>
-                <div className="text-[10px] text-green-400 flex items-center gap-1 mt-0.5">
-                  <CheckCircle className="w-3 h-3" /> Zero Biometric Storage Confirmed
-                </div>
-              </div>
-            </div>
-
-            <div className="text-center sm:text-right">
-              <div className="text-xs font-bold text-white">BioPay Nexus Engine</div>
-              <div className="text-[11px] text-white/40">Simulated FinTech Gateway v1.0</div>
-            </div>
+            ))}
           </div>
         </div>
 
-        {/* Action buttons */}
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-          <button
-            onClick={() => navigate('/qr-scanner')}
-            className="btn-primary w-full sm:w-auto text-sm py-2.5 px-6 flex items-center justify-center gap-2"
-          >
-            <QrCode className="w-4 h-4" /> Scan Another QR
+        <div className="flex flex-wrap justify-center gap-3">
+          <button onClick={() => navigate('/qr-scanner')} className="btn-primary text-sm py-2.5 px-5 flex items-center gap-2">
+            <QrCode className="w-4 h-4" /> New Payment
           </button>
-          <button
-            onClick={() => navigate('/invoice-scanner')}
-            className="btn-secondary w-full sm:w-auto text-sm py-2.5 px-6 flex items-center justify-center gap-2"
-          >
-            <FileText className="w-4 h-4" /> Upload New Invoice
-          </button>
-          <button
-            onClick={() => navigate('/dashboard')}
-            className="w-full sm:w-auto text-sm py-2.5 px-6 text-white/50 hover:text-white transition-colors"
-          >
-            Return to Dashboard
+          <button onClick={() => navigate('/dashboard')} className="btn-secondary text-sm py-2.5 px-5">
+            Dashboard
           </button>
         </div>
       </div>

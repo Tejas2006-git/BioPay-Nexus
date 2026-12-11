@@ -1,82 +1,175 @@
 import { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Html5QrcodeScanner, Html5Qrcode } from 'html5-qrcode';
-import { QrCode, Upload, Camera, CheckCircle, AlertCircle, Info, ArrowRight, X, RefreshCw } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Html5QrcodeScanner } from 'html5-qrcode';
+import QRCode from 'qrcode';
+import {
+  QrCode, Upload, Camera, AlertCircle, ArrowRight, X,
+  ShieldCheck, ShieldAlert, Edit3, AlertTriangle, BadgeCheck,
+  SearchCheck, FlaskConical, CheckCircle, Globe
+} from 'lucide-react';
 import Layout from '../components/Layout';
 import { setPendingPayment } from '../utils/storage';
+import { api } from '../utils/api';
+import { decodeQRFromFile, classifyQRContent } from '../utils/qrDecoder';
 
-const DEMO_QR_DATA = [
-  { label: 'Delhi University Fee', data: 'upi://pay?pa=delhi.univ@okaxis&pn=Delhi+University&am=45000&tn=Semester+Fee+2024&tr=DU/2024/SEM1' },
-  { label: 'City Hospital', data: 'upi://pay?pa=cityhospital@okicici&pn=City+Hospital&am=12500&tn=Medical+Consultation&tr=CH/2024/MED456' },
-  { label: 'CBSE Exam Fee', data: 'upi://pay?pa=cbse.fees@okaxis&pn=CBSE+Board&am=2500&tn=Class+XII+Exam+Fee&tr=CBSE/2024/X001' },
-];
+async function generateTestBlob(kind) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 480;
+  const ctx = canvas.getContext('2d');
 
-function parseUPIString(data) {
-  try {
-    if (data.startsWith('upi://')) {
-      const url = new URL(data.replace('upi://', 'http://'));
-      return {
-        upiId: url.searchParams.get('pa') || '',
-        recipientName: (url.searchParams.get('pn') || '').replace(/\+/g, ' '),
-        amount: parseFloat(url.searchParams.get('am') || '0'),
-        note: (url.searchParams.get('tn') || '').replace(/\+/g, ' '),
-        ref: url.searchParams.get('tr') || '',
-        type: 'UPI Payment',
-      };
-    }
-    // Try JSON
-    return { ...JSON.parse(data), type: 'QR Data' };
-  } catch {
-    return { raw: data, recipientName: 'Unknown', amount: 0, upiId: '', note: data, type: 'Raw QR' };
+  if (kind === 'invalid') {
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, 0, 480, 480);
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText('Not a QR Code Image', 110, 240);
+    return new Promise((res) => canvas.toBlob(res, 'image/png'));
   }
+
+  const payload = kind === 'non_upi'
+    ? 'https://example.com/promo-offer'
+    : kind === 'mismatch'
+    ? 'upi://pay?pa=random.personal99@okhdfc&pn=ABC+Services&am=2500&tn=Service+Charge'
+    : 'upi://pay?pa=abc.services@okaxis&pn=ABC+Services&am=1500&tn=Home+Maintenance&tr=TEST101';
+
+  const qrCanvas = document.createElement('canvas');
+  await QRCode.toCanvas(qrCanvas, payload, { width: 320, margin: 2 });
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 480, 480);
+
+  if (kind === 'screen_photo') {
+    // Simulate a photo taken of a laptop screen (dark bezel + glare + slight scale down)
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, 480, 480);
+    ctx.drawImage(qrCanvas, 100, 100, 280, 280);
+    const grad = ctx.createLinearGradient(0, 0, 480, 480);
+    grad.addColorStop(0, 'rgba(255,255,255,0.28)');
+    grad.addColorStop(0.5, 'rgba(255,255,255,0.02)');
+    grad.addColorStop(1, 'rgba(255,255,255,0.18)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 480, 480);
+  } else if (kind === 'tilted') {
+    ctx.translate(240, 240);
+    ctx.rotate((14 * Math.PI) / 180);
+    ctx.drawImage(qrCanvas, -150, -150, 300, 300);
+  } else if (kind === 'blurred') {
+    ctx.filter = 'blur(1.6px)';
+    ctx.drawImage(qrCanvas, 80, 80, 320, 320);
+  } else if (kind === 'low_light') {
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(0, 0, 480, 480);
+    ctx.globalAlpha = 0.45;
+    ctx.drawImage(qrCanvas, 80, 80, 320, 320);
+  } else {
+    ctx.drawImage(qrCanvas, 80, 80, 320, 320);
+  }
+
+  return new Promise((res) => canvas.toBlob(res, 'image/png'));
 }
 
 export default function QRScanner() {
   const navigate = useNavigate();
-  const [mode, setMode] = useState('upload'); // 'camera' | 'upload'
+  const [searchParams] = useSearchParams();
+  const [mode, setMode] = useState(() => (searchParams.get('tab') === 'manual' ? 'manual' : 'upload'));
   const [scanning, setScanning] = useState(false);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState('');
+
+  const [decodeInfo, setDecodeInfo] = useState(null); // { status, message, results }
+  const [decodedList, setDecodedList] = useState([]); // classified items
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  const [passportResult, setPassportResult] = useState(null);
+  const [feeProofVerdict, setFeeProofVerdict] = useState(null);
+  const [riskResult, setRiskResult] = useState(null);
+  const [verifying, setVerifying] = useState(false);
+
   const [uploadedImage, setUploadedImage] = useState(null);
   const [processing, setProcessing] = useState(false);
+  const [customAmount, setCustomAmount] = useState('');
+  const [manualForm, setManualForm] = useState({ recipient: '', upiId: '', amount: '', note: '' });
+  const [error, setError] = useState('');
+  const [testResults, setTestResults] = useState([]);
+  const [runningTests, setRunningTests] = useState(false);
+
   const fileInputRef = useRef(null);
   const scannerRef = useRef(null);
-  const html5QrRef = useRef(null);
 
-  const handleQRSuccess = (decodedText) => {
-    setScanning(false);
-    if (scannerRef.current) {
-      scannerRef.current.clear().catch(() => {});
-      scannerRef.current = null;
+  const selectedItem = decodedList[selectedIdx] || null;
+
+  const verifyClassifiedItem = async (item) => {
+    setPassportResult(null);
+    setFeeProofVerdict(null);
+    setRiskResult(null);
+    if (!item || !item.isPaymentQR) return;
+
+    setVerifying(true);
+    try {
+      const [ppRes, fpRes, rkRes] = await Promise.all([
+        api.lookupPassport({ upiId: item.upiId, displayedName: item.hasRecipientName === false ? '' : item.recipientName }),
+        item.isFeeProof
+          ? api.verifyFeeProof({
+              invoiceId: item.invoiceId,
+              amount: item.amount,
+              upiId: item.upiId,
+              signature: item.signature,
+            })
+          : Promise.resolve(null),
+        api.assessRisk({
+          amount: item.amount || 0,
+          recipient: item.recipientName || 'Unknown',
+          upiId: item.upiId,
+          description: item.note || '',
+          invoiceId: item.invoiceId || null,
+          feeProofStatus: item.isFeeProof ? 'VERIFIED' : 'UNSIGNED',
+        }),
+      ]);
+      setPassportResult(ppRes);
+      setFeeProofVerdict(fpRes);
+      setRiskResult(rkRes?.risk || null);
+      setCustomAmount(item.amount > 0 ? String(item.amount) : '');
+    } catch (err) {
+      setError(err.message || 'Backend verification failed.');
+    } finally {
+      setVerifying(false);
     }
-    const parsed = parseUPIString(decodedText);
-    setResult(parsed);
   };
 
-  const startCamera = () => {
-    setError('');
-    setResult(null);
-    setScanning(true);
+  const handleDecodedTexts = async (rawResults, statusMessage, engineMeta = null) => {
+    const classified = rawResults.map((r) => ({
+      ...classifyQRContent(r.text),
+      engine: r.engine || engineMeta || 'Decoder',
+      preprocessing: r.preprocessing || 'Direct',
+    }));
+    setDecodedList(classified);
+    setSelectedIdx(0);
+    setDecodeInfo({ status: 'SUCCESS', message: statusMessage });
+    if (classified[0]) {
+      await verifyClassifiedItem(classified[0]);
+    }
   };
 
   useEffect(() => {
     if (scanning && mode === 'camera') {
       const scanner = new Html5QrcodeScanner('qr-reader', {
-        fps: 10,
+        fps: 12,
         qrbox: { width: 250, height: 250 },
         aspectRatio: 1,
         showTorchButtonIfSupported: true,
       }, false);
 
       scanner.render(
-        (decoded) => { handleQRSuccess(decoded); },
-        (err) => { /* ignore scan errors */ }
+        async (decodedText) => {
+          setScanning(false);
+          scanner.clear().catch(() => {});
+          scannerRef.current = null;
+          setError('');
+          await handleDecodedTexts([{ text: decodedText, engine: 'Live Camera', preprocessing: 'Stream' }], 'QR code scanned from camera.');
+        },
+        () => {}
       );
       scannerRef.current = scanner;
-
-      return () => {
-        scanner.clear().catch(() => {});
-      };
+      return () => { scanner.clear().catch(() => {}); };
     }
   }, [scanning, mode]);
 
@@ -88,200 +181,425 @@ export default function QRScanner() {
     setScanning(false);
   };
 
-  const handleFileUpload = async (e) => {
-    const file = e.target.files[0];
+  const processFile = async (file) => {
     if (!file) return;
-    setError('');
-    setResult(null);
-    setProcessing(true);
+    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    if (!validTypes.includes(file.type) && !/\.(jpe?g|png|webp)$/i.test(file.name)) {
+      setError('Unsupported file type. Please upload a JPG, JPEG, PNG, or WEBP image.');
+      return;
+    }
 
-    const url = URL.createObjectURL(file);
-    setUploadedImage(url);
+    setError('');
+    setDecodeInfo(null);
+    setDecodedList([]);
+    setPassportResult(null);
+    setFeeProofVerdict(null);
+    setRiskResult(null);
+    setProcessing(true);
+    setUploadedImage(URL.createObjectURL(file));
 
     try {
-      const html5Qr = new Html5Qrcode('qr-file-reader');
-      html5QrRef.current = html5Qr;
-      const decoded = await html5Qr.scanFileV2(file, true);
-      handleQRSuccess(decoded.decodedText);
+      const res = await decodeQRFromFile(file);
+      if (res.status === 'SUCCESS') {
+        await handleDecodedTexts(res.results, res.message);
+      } else {
+        setDecodeInfo({ status: res.status, message: res.message });
+      }
     } catch (err) {
-      setError('Could not detect a QR code in the image. Try a clearer image or use a demo QR below.');
+      setError(err.message || 'Failed to read image file.');
     } finally {
       setProcessing(false);
-      if (html5QrRef.current) {
-        try { await html5QrRef.current.clear(); } catch {}
-      }
     }
   };
 
-  const useDemoQR = (data) => {
-    setError('');
-    setUploadedImage(null);
-    const parsed = parseUPIString(data);
-    setResult(parsed);
+  const runQrTestSuite = async () => {
+    setRunningTests(true);
+    setTestResults([]);
+    const cases = [
+      { id: 'clear', label: 'Clear UPI QR Image', expect: 'SUCCESS (UPI_PAYMENT)' },
+      { id: 'screen_photo', label: 'QR Photographed from Laptop Screen (Glare)', expect: 'SUCCESS (UPI_PAYMENT)' },
+      { id: 'tilted', label: 'Tilted 14° QR Image', expect: 'SUCCESS (UPI_PAYMENT)' },
+      { id: 'blurred', label: 'Moderately Blurred QR Image', expect: 'SUCCESS (UPI_PAYMENT)' },
+      { id: 'low_light', label: 'Low-Light QR Image', expect: 'SUCCESS (UPI_PAYMENT)' },
+      { id: 'mismatch', label: 'Fake / Mismatched Recipient QR', expect: 'SUCCESS + MISMATCH WARNING' },
+      { id: 'non_upi', label: 'Non-UPI Website URL QR', expect: 'SUCCESS (NON_UPI_URL)' },
+      { id: 'invalid', label: 'Invalid Non-QR Image', expect: 'NO_QR_FOUND' },
+    ];
+
+    const out = [];
+    for (const c of cases) {
+      const blob = await generateTestBlob(c.id);
+      const file = new File([blob], `${c.id}.png`, { type: 'image/png' });
+      const res = await decodeQRFromFile(file);
+      const classified = res.results[0] ? classifyQRContent(res.results[0].text) : null;
+      const passed =
+        c.id === 'invalid'
+          ? res.status !== 'SUCCESS'
+          : c.id === 'non_upi'
+          ? res.status === 'SUCCESS' && classified?.kind === 'NON_UPI_URL'
+          : res.status === 'SUCCESS' && classified?.kind === 'UPI_PAYMENT';
+
+      out.push({
+        ...c,
+        passed,
+        actualStatus: res.status,
+        actualKind: classified?.kind || res.status,
+        detail: res.results[0]
+          ? `${res.results[0].engine} • ${res.results[0].preprocessing}`
+          : res.message,
+      });
+    }
+    setTestResults(out);
+    setRunningTests(false);
   };
 
-  const proceedToPayment = () => {
-    if (!result) return;
+  const handleManualSubmit = (e) => {
+    e.preventDefault();
+    if (!manualForm.recipient.trim() || !manualForm.upiId.trim() || Number(manualForm.amount) <= 0) {
+      setError('Please enter valid recipient name, UPI ID, and positive amount.');
+      return;
+    }
     setPendingPayment({
-      recipient: result.recipientName || result.raw || 'Unknown',
-      amount: result.amount || 0,
-      upiId: result.upiId || '',
-      note: result.note || '',
-      ref: result.ref || '',
-      type: result.type || 'QR Payment',
-      source: 'qr',
+      recipient: manualForm.recipient.trim(),
+      amount: Number(manualForm.amount),
+      upiId: manualForm.upiId.trim(),
+      note: manualForm.note.trim() || 'UPI Payment',
+      ref: 'BPN-' + Date.now().toString().slice(-6),
+      originalRecipient: manualForm.recipient.trim(),
+      type: 'Manual UPI Entry',
+      source: 'manual',
+      feeProofStatus: 'UNSIGNED',
+    });
+    navigate('/payment-confirmation');
+  };
+
+  const proceedToReview = () => {
+    if (!selectedItem || !selectedItem.isPaymentQR) return;
+    if (selectedItem.isFeeProof && feeProofVerdict && !feeProofVerdict.verified) return;
+    const finalAmt = Number(customAmount || selectedItem.amount || 0);
+    if (finalAmt <= 0) {
+      setError('Please enter a valid payment amount greater than ₹0.');
+      return;
+    }
+    setPendingPayment({
+      recipient: selectedItem.recipientName || selectedItem.upiId,
+      amount: finalAmt,
+      upiId: selectedItem.upiId,
+      note: selectedItem.note || 'UPI Payment',
+      ref: selectedItem.ref || '',
+      invoiceId: selectedItem.invoiceId || null,
+      presentedSignature: selectedItem.signature || null,
+      originalRecipient: selectedItem.recipientName || '',
+      type: selectedItem.type || 'UPI Payment',
+      source: selectedItem.isFeeProof ? 'feeproof_qr' : 'upi_qr',
+      feeProofStatus: selectedItem.isFeeProof && feeProofVerdict?.verified ? 'VERIFIED' : 'UNSIGNED',
     });
     navigate('/payment-confirmation');
   };
 
   return (
-    <Layout title="QR Scanner">
-      <div className="max-w-2xl mx-auto space-y-6">
-        {/* Header */}
-        <div className="glass-card p-6 border-gradient">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/20 flex items-center justify-center">
-              <QrCode className="w-5 h-5 text-cyan-400" />
-            </div>
-            <div>
-              <h2 className="text-white font-semibold">Smart QR Scanner</h2>
-              <p className="text-white/40 text-sm">Scan UPI QR codes via camera or image upload</p>
-            </div>
-          </div>
+    <Layout title="Scan & Verify QR">
+      <div className="max-w-3xl mx-auto space-y-6">
+        <div className="glass-card p-5 border-l-4 border-l-teal-600">
+          <h2 className="text-slate-900 dark:text-white font-bold text-base">Multi-Pass QR Scanner &amp; UPI Verifier</h2>
+          <p className="text-slate-500 dark:text-white/55 text-xs mt-0.5">
+            Powered by jsQR + ZXing with automatic screen-glare contrast, sharpening, adaptive thresholding, auto-crop, and tilt recovery.
+          </p>
         </div>
 
-        {/* Mode tabs */}
-        <div className="flex gap-2 p-1 bg-white/5 rounded-xl border border-white/10">
+        {/* Mode Switcher */}
+        <div className="flex gap-2 p-1 bg-slate-100 dark:bg-white/5 rounded-xl border border-slate-200 dark:border-white/10">
           {[
-            { key: 'upload', icon: Upload, label: 'Upload Image' },
+            { key: 'upload', icon: Upload, label: 'Upload QR Image' },
             { key: 'camera', icon: Camera, label: 'Live Camera' },
+            { key: 'manual', icon: Edit3, label: 'Enter UPI ID' },
+            { key: 'lab', icon: FlaskConical, label: 'QR Test Lab' },
           ].map(({ key, icon: Icon, label }) => (
             <button
               key={key}
-              onClick={() => { setMode(key); setResult(null); setError(''); stopCamera(); }}
-              className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-medium transition-all ${
-                mode === key ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30' : 'text-white/50 hover:text-white'
+              onClick={() => { setMode(key); setError(''); stopCamera(); }}
+              className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg text-xs font-semibold transition-all ${
+                mode === key
+                  ? 'bg-white dark:bg-navy-800 text-teal-700 dark:text-cyan-400 shadow-sm'
+                  : 'text-slate-600 dark:text-white/55 hover:text-slate-900'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              {label}
+              <Icon className="w-4 h-4" /> <span className="hidden sm:inline">{label}</span><span className="sm:hidden">{label.split(' ')[0]}</span>
             </button>
           ))}
         </div>
 
-        {/* Scanner area */}
-        <div className="glass-card p-6">
-          {mode === 'camera' ? (
-            <div>
-              {!scanning ? (
-                <div className="text-center py-10">
-                  <div className="w-20 h-20 rounded-2xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center mx-auto mb-4">
-                    <Camera className="w-10 h-10 text-cyan-400" />
-                  </div>
-                  <p className="text-white/60 mb-6">Click below to start your camera and scan a QR code</p>
-                  <button onClick={startCamera} className="btn-primary flex items-center gap-2 mx-auto">
-                    <Camera className="w-4 h-4" /> Start Camera
-                  </button>
-                </div>
-              ) : (
-                <div>
-                  <div id="qr-reader" className="w-full" />
-                  <button onClick={stopCamera} className="btn-secondary w-full mt-4 flex items-center justify-center gap-2">
-                    <X className="w-4 h-4" /> Stop Camera
-                  </button>
-                </div>
-              )}
+        {/* Upload / Camera / Manual / Test Lab */}
+        {mode === 'lab' ? (
+          <div className="glass-card p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-900 dark:text-white text-sm">Real Image QR Detection Test Suite</h3>
+                <p className="text-xs text-slate-500 dark:text-white/55">
+                  Generates real canvas PNG images for each condition and runs them through the live decoder pipeline.
+                </p>
+              </div>
+              <button onClick={runQrTestSuite} disabled={runningTests} className="btn-primary text-xs py-2 px-4">
+                {runningTests ? 'Running Tests...' : 'Run All 8 QR Tests'}
+              </button>
             </div>
-          ) : (
-            <div>
+
+            {testResults.length > 0 && (
+              <div className="divide-y divide-slate-100 dark:divide-white/5">
+                {testResults.map((t) => (
+                  <div key={t.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-white">{t.label}</div>
+                      <div className="text-slate-500 dark:text-white/50">{t.actualKind} • {t.detail}</div>
+                    </div>
+                    <span className={t.passed ? 'badge-success' : 'badge-failed'}>
+                      {t.passed ? 'PASS' : 'FAIL'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="glass-card p-6">
+            {mode === 'camera' && (
+              <div>
+                {!scanning ? (
+                  <div className="text-center py-8">
+                    <Camera className="w-10 h-10 text-teal-600 mx-auto mb-3" />
+                    <p className="text-slate-600 dark:text-white/60 text-sm mb-4">Scan a UPI or FeeProof QR code using your device camera</p>
+                    <button onClick={() => { setError(''); setDecodeInfo(null); setDecodedList([]); setScanning(true); }} className="btn-primary inline-flex items-center gap-2 text-sm">
+                      <Camera className="w-4 h-4" /> Start Camera
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <div id="qr-reader" className="w-full" />
+                    <button onClick={stopCamera} className="btn-secondary w-full mt-4 flex items-center justify-center gap-2 text-sm">
+                      <X className="w-4 h-4" /> Stop Camera
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {mode === 'upload' && (
               <div
-                className="border-2 border-dashed border-white/15 rounded-2xl p-10 text-center cursor-pointer hover:border-cyan-500/40 hover:bg-cyan-500/5 transition-all group"
+                className="border-2 border-dashed border-slate-300 dark:border-white/15 rounded-2xl p-8 text-center cursor-pointer hover:border-teal-500 transition-all"
                 onClick={() => fileInputRef.current?.click()}
-                onDragOver={e => e.preventDefault()}
-                onDrop={e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handleFileUpload({ target: { files: [f] } }); }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files[0]) processFile(e.dataTransfer.files[0]); }}
               >
                 {uploadedImage ? (
                   <div className="relative inline-block">
-                    <img src={uploadedImage} alt="Uploaded QR" className="max-h-48 rounded-xl mx-auto object-contain" />
-                    {processing && (
-                      <div className="absolute inset-0 bg-navy-950/80 rounded-xl flex items-center justify-center">
-                        <div className="w-8 h-8 border-2 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin" />
-                      </div>
-                    )}
+                    <img src={uploadedImage} alt="Uploaded QR" className="max-h-52 rounded-xl mx-auto object-contain border border-slate-200" />
+                    {processing && <div className="mt-2 text-xs text-teal-700 font-semibold">Running multi-pass QR detection...</div>}
                   </div>
                 ) : (
                   <>
-                    <Upload className="w-12 h-12 text-white/30 group-hover:text-cyan-400 transition-colors mx-auto mb-3" />
-                    <p className="text-white/60 text-sm mb-1">Drop a QR code image here, or <span className="text-cyan-400">click to browse</span></p>
-                    <p className="text-white/30 text-xs">PNG, JPG, GIF supported</p>
+                    <Upload className="w-10 h-10 text-slate-400 mx-auto mb-3" />
+                    <p className="text-slate-700 dark:text-white/75 text-sm font-medium">Drop or click to upload QR image</p>
+                    <p className="text-slate-400 dark:text-white/40 text-xs mt-1">JPG, JPEG, PNG, WEBP • Works with screen photos, tilted &amp; low-light QRs</p>
                   </>
                 )}
+                <input ref={fileInputRef} type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => { if (e.target.files[0]) processFile(e.target.files[0]); }} />
               </div>
-              <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileUpload} />
-            </div>
-          )}
+            )}
 
-          {/* Hidden div for file scanner */}
-          <div id="qr-file-reader" className="hidden" />
-
-          {error && (
-            <div className="mt-4 flex items-start gap-2 bg-red-500/10 border border-red-500/20 rounded-xl p-3">
-              <AlertCircle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
-              <span className="text-red-400 text-sm">{error}</span>
-            </div>
-          )}
-        </div>
-
-        {/* Demo QR buttons */}
-        <div className="glass-card p-5">
-          <div className="flex items-center gap-2 mb-4">
-            <Info className="w-4 h-4 text-cyan-400" />
-            <span className="text-white/70 text-sm font-medium">Demo QR Codes — Click to simulate a scan</span>
-          </div>
-          <div className="grid gap-3">
-            {DEMO_QR_DATA.map(({ label, data }) => (
-              <button
-                key={label}
-                onClick={() => useDemoQR(data)}
-                className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-white/10 hover:bg-cyan-500/10 hover:border-cyan-500/30 transition-all group"
-              >
-                <div className="flex items-center gap-3">
-                  <QrCode className="w-5 h-5 text-cyan-400" />
-                  <div className="text-left">
-                    <div className="text-white text-sm font-medium">{label}</div>
-                    <div className="text-white/40 text-xs truncate max-w-xs">{parseUPIString(data).upiId}</div>
+            {mode === 'manual' && (
+              <form onSubmit={handleManualSubmit} className="space-y-4">
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-white/70 mb-1">Recipient / Business Name</label>
+                    <input type="text" value={manualForm.recipient} onChange={(e) => setManualForm((f) => ({ ...f, recipient: e.target.value }))} className="input-field text-sm" placeholder="e.g. ABC Services" required />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-white/70 mb-1">Recipient UPI ID</label>
+                    <input type="text" value={manualForm.upiId} onChange={(e) => setManualForm((f) => ({ ...f, upiId: e.target.value }))} className="input-field text-sm" placeholder="e.g. abc.services@okaxis" required />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-white/70 mb-1">Amount (₹)</label>
+                    <input type="number" min="1" value={manualForm.amount} onChange={(e) => setManualForm((f) => ({ ...f, amount: e.target.value }))} className="input-field text-sm" placeholder="1500" required />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-white/70 mb-1">Payment Note</label>
+                    <input type="text" value={manualForm.note} onChange={(e) => setManualForm((f) => ({ ...f, note: e.target.value }))} className="input-field text-sm" placeholder="Service payment" />
                   </div>
                 </div>
-                <ArrowRight className="w-4 h-4 text-white/30 group-hover:text-cyan-400 transition-colors" />
+                <button type="submit" className="btn-primary w-full flex items-center justify-center gap-2 text-sm py-3">
+                  Verify Payee &amp; Run FraudShield <ArrowRight className="w-4 h-4" />
+                </button>
+              </form>
+            )}
+
+            {error && (
+              <div className="mt-4 flex items-start gap-2 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/25 rounded-xl p-3 text-red-600 dark:text-red-400 text-xs">
+                <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" /> <span>{error}</span>
+              </div>
+            )}
+
+            {decodeInfo && decodeInfo.status !== 'SUCCESS' && (
+              <div className={`mt-4 flex items-start gap-2.5 rounded-xl p-3.5 text-xs border ${
+                decodeInfo.status === 'QR_DETECTED_UNREADABLE'
+                  ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300'
+                  : 'bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-400'
+              }`}>
+                <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                <div>
+                  <div className="font-bold">
+                    {decodeInfo.status === 'QR_DETECTED_UNREADABLE' ? 'QR Detected but Unreadable' : 'No QR Code Found'}
+                  </div>
+                  <div className="mt-0.5">{decodeInfo.message}</div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Multi-QR Selector if >1 QR detected */}
+        {decodedList.length > 1 && (
+          <div className="glass-card p-4 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-slate-700 dark:text-white">Multiple QRs Detected ({decodedList.length}):</span>
+            {decodedList.map((item, idx) => (
+              <button
+                key={idx}
+                onClick={() => { setSelectedIdx(idx); verifyClassifiedItem(item); }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                  selectedIdx === idx ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-white'
+                }`}
+              >
+                QR #{idx + 1} ({item.kind})
               </button>
             ))}
           </div>
-        </div>
+        )}
 
-        {/* Result */}
-        {result && (
-          <div className="glass-card p-6 border border-green-500/20 animate-slide-up">
-            <div className="flex items-center gap-2 mb-5">
-              <CheckCircle className="w-5 h-5 text-green-400" />
-              <span className="text-green-400 font-semibold">QR Code Decoded Successfully</span>
+        {/* Decoded Result Display */}
+        {selectedItem && (
+          <div className="glass-card p-6 space-y-4 animate-slide-up">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1.5">
+                <CheckCircle className="w-4 h-4" /> {decodeInfo?.message || 'QR Decoded'}
+              </span>
+              <span className="font-mono text-slate-400">{selectedItem.engine} • {selectedItem.preprocessing}</span>
             </div>
-            <div className="grid grid-cols-2 gap-4 mb-6">
-              {[
-                { label: 'Recipient', value: result.recipientName || result.raw || 'N/A' },
-                { label: 'UPI ID', value: result.upiId || 'N/A' },
-                { label: 'Amount', value: result.amount ? `₹${result.amount.toLocaleString('en-IN')}` : 'Enter manually' },
-                { label: 'Reference', value: result.ref || 'N/A' },
-                { label: 'Note', value: result.note || 'N/A', span: true },
-              ].map(({ label, value, span }) => (
-                <div key={label} className={`${span ? 'col-span-2' : ''}`}>
-                  <div className="text-white/40 text-xs mb-1">{label}</div>
-                  <div className="text-white text-sm font-medium break-all">{value}</div>
+
+            {selectedItem.kind === 'NON_UPI_URL' && (
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 space-y-3">
+                <div className="flex items-center gap-2 font-bold text-sm text-amber-800 dark:text-amber-300">
+                  <Globe className="w-4 h-4" /> Non-UPI Website QR Code
                 </div>
-              ))}
-            </div>
-            <button onClick={proceedToPayment} className="btn-primary w-full flex items-center justify-center gap-2">
-              Proceed to Payment <ArrowRight className="w-4 h-4" />
-            </button>
+                <p className="text-xs text-slate-700 dark:text-white/80 break-all">URL: <span className="font-mono">{selectedItem.url}</span></p>
+                <p className="text-xs text-slate-600 dark:text-white/60">This is not a UPI payment QR. Do not enter payment PINs on external websites.</p>
+                <button onClick={() => navigate('/scam-detective')} className="btn-secondary text-xs py-2 px-3 inline-flex items-center gap-1.5">
+                  <SearchCheck className="w-3.5 h-3.5" /> Check Link in Scam Detective
+                </button>
+              </div>
+            )}
+
+            {(selectedItem.kind === 'UNSUPPORTED_FORMAT' || selectedItem.kind === 'INVALID_DATA') && (
+              <div className="p-4 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 space-y-1.5">
+                <div className="font-bold text-sm text-red-700 dark:text-red-400">
+                  {selectedItem.kind === 'INVALID_DATA' ? 'Invalid Payment QR Data' : 'Unsupported QR Format'}
+                </div>
+                <p className="text-xs text-slate-700 dark:text-white/80">{selectedItem.error || selectedItem.message}</p>
+                <p className="text-[11px] font-mono text-slate-500 break-all">Raw: {selectedItem.raw}</p>
+              </div>
+            )}
+
+            {selectedItem.isPaymentQR && (
+              <>
+                {verifying ? (
+                  <div className="text-xs text-teal-600 font-medium">Checking Payee Identity Passport &amp; FraudShield risk...</div>
+                ) : (
+                  <>
+                    {passportResult && (
+                      <div className={`p-4 rounded-xl border ${
+                        passportResult.mismatch ? 'bg-red-50 dark:bg-red-500/10 border-red-200' :
+                        passportResult.verificationStatus === 'verified' ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200' :
+                        'bg-amber-50 dark:bg-amber-500/10 border-amber-200'
+                      }`}>
+                        <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                          {passportResult.mismatch ? <ShieldAlert className="w-4 h-4 text-red-600" /> :
+                           passportResult.verificationStatus === 'verified' ? <BadgeCheck className="w-4 h-4 text-emerald-600" /> :
+                           <AlertTriangle className="w-4 h-4 text-amber-600" />}
+                          <span>
+                            {passportResult.mismatch ? 'Payee Identity Mismatch' :
+                             passportResult.verificationStatus === 'verified' ? 'Verified Payee Passport' :
+                             'Unverified Recipient (Decoded QR ≠ Verified Payee)'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700 dark:text-white/80 mt-1">
+                          {passportResult.mismatch ? passportResult.mismatchReason : passportResult.disclaimer}
+                        </p>
+                      </div>
+                    )}
+
+                    {feeProofVerdict && (
+                      <div className={`p-3.5 rounded-xl border ${feeProofVerdict.verified ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+                        <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                          Digital Signature: {feeProofVerdict.verdict} — {feeProofVerdict.statusLabel}
+                        </div>
+                        <p className="text-xs text-slate-600 mt-0.5">{feeProofVerdict.reason}</p>
+                      </div>
+                    )}
+
+                    <div className="grid sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-white/45">Recipient UPI ID</div>
+                        <div className="text-sm font-mono font-semibold text-teal-700 dark:text-cyan-400 break-all">{selectedItem.upiId}</div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-white/45">Recipient Name</div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">{selectedItem.recipientName}</div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-white/45">Amount (₹)</div>
+                        {selectedItem.hasAmount === false ? (
+                          <input
+                            type="number"
+                            min="1"
+                            value={customAmount}
+                            onChange={(e) => setCustomAmount(e.target.value)}
+                            className="input-field text-sm py-1.5 mt-1"
+                            placeholder="Enter amount (not in QR)"
+                          />
+                        ) : (
+                          <div className="text-lg font-bold text-slate-900 dark:text-white">₹{Number(selectedItem.amount).toLocaleString('en-IN')}</div>
+                        )}
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-white/45">FraudShield Risk Preview</div>
+                        <div className="mt-0.5">
+                          {riskResult ? (
+                            <span className={riskResult.category === 'HIGH' ? 'badge-high' : riskResult.category === 'MEDIUM' ? 'badge-medium' : 'badge-low'}>
+                              {riskResult.score}/100 ({riskResult.category})
+                            </span>
+                          ) : 'Pending'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {selectedItem.note && (
+                      <div className="text-xs text-slate-600 dark:text-white/70 bg-slate-50 dark:bg-white/5 p-3 rounded-xl">
+                        <strong>Payment Note:</strong> {selectedItem.note}
+                      </div>
+                    )}
+
+                    {feeProofVerdict && !feeProofVerdict.verified ? (
+                      <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-600 text-center font-medium">
+                        Blocked: Invalid or duplicate digital signatures cannot be overridden.
+                      </div>
+                    ) : (
+                      <button onClick={proceedToReview} className="btn-primary w-full flex items-center justify-center gap-2 py-3 text-sm">
+                        Continue to Payment Review &amp; Intent Lock <ArrowRight className="w-4 h-4" />
+                      </button>
+                    )}
+                  </>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>

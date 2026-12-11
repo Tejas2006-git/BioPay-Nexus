@@ -1,291 +1,198 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  TrendingUp, ArrowUpRight, QrCode, FileText, Shield, AlertTriangle,
-  CheckCircle, Clock, XCircle, Fingerprint, ChevronRight, Zap,
-  IndianRupee, Activity, PieChart
+  QrCode, FileText, ShieldCheck, AlertTriangle, CheckCircle, Clock, XCircle,
+  Fingerprint, ChevronRight, History, ShieldAlert, SearchCheck, Smartphone,
+  User, FolderLock, Repeat, PlayCircle
 } from 'lucide-react';
-import {
-  AreaChart, Area, BarChart, Bar, PieChart as RePieChart, Pie, Cell,
-  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
-} from 'recharts';
-import { format, subDays } from 'date-fns';
+import { format } from 'date-fns';
 import Layout from '../components/Layout';
-import { getUser, getTransactions, setPendingPayment } from '../utils/storage';
-
-const COLORS = ['#06b6d4', '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b'];
-
-const StatusIcon = ({ status }) => {
-  if (status === 'success') return <CheckCircle className="w-4 h-4 text-green-400" />;
-  if (status === 'pending') return <Clock className="w-4 h-4 text-yellow-400" />;
-  return <XCircle className="w-4 h-4 text-red-400" />;
-};
-
-const StatusBadge = ({ status }) => {
-  const cls = { success: 'badge-success', pending: 'badge-pending', failed: 'badge-failed' }[status] || 'badge-pending';
-  return <span className={cls}>{status}</span>;
-};
-
-const RiskBadge = ({ level }) => {
-  const cls = { low: 'badge-low', medium: 'badge-medium', high: 'badge-high' }[level] || 'badge-low';
-  return <span className={cls}>{level} risk</span>;
-};
+import { useAuth } from '../context/AuthContext';
+import { api } from '../utils/api';
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const user = getUser();
-  const transactions = getTransactions();
+  const { user } = useAuth();
+  const [transactions, setTransactions] = useState([]);
+  const [openAlerts, setOpenAlerts] = useState(0);
+  const [loading, setLoading] = useState(true);
 
-  // Stats
-  const total = transactions.reduce((s, t) => t.status === 'success' ? s + t.amount : s, 0);
-  const successful = transactions.filter(t => t.status === 'success').length;
-  const pending = transactions.filter(t => t.status === 'pending').length;
-  const failed = transactions.filter(t => t.status === 'failed').length;
+  useEffect(() => {
+    setLoading(true);
+    Promise.all([
+      api.getTransactions({ includeSample: 'true' }),
+      api.getSecurityAlerts({ status: 'open' }),
+    ])
+      .then(([txRes, alRes]) => {
+        setTransactions(txRes.transactions || []);
+        setOpenAlerts((alRes.alerts || []).length);
+      })
+      .catch(() => setTransactions([]))
+      .finally(() => setLoading(false));
+  }, []);
 
-  // Chart data - last 7 days
-  const chartData = Array.from({ length: 7 }, (_, i) => {
-    const day = subDays(new Date(), 6 - i);
-    const dayStr = format(day, 'MMM d');
-    const dayTxns = transactions.filter(t => format(new Date(t.date), 'MMM d') === dayStr);
-    return {
-      name: format(day, 'EEE'),
-      amount: dayTxns.reduce((s, t) => t.status === 'success' ? s + t.amount : s, 0),
-      count: dayTxns.length,
-    };
-  });
-
-  // Pie chart
-  const pieData = [
-    { name: 'Success', value: successful },
-    { name: 'Pending', value: pending },
-    { name: 'Failed', value: failed },
-  ].filter(d => d.value > 0);
-
-  // Risk overview
-  const riskData = [
-    { name: 'Low', value: transactions.filter(t => t.riskLevel === 'low').length, color: '#10b981' },
-    { name: 'Medium', value: transactions.filter(t => t.riskLevel === 'medium').length, color: '#f59e0b' },
-    { name: 'High', value: transactions.filter(t => t.riskLevel === 'high').length, color: '#ef4444' },
-  ];
+  const stats = useMemo(() => {
+    const successful = transactions.filter((t) => t.status === 'successful');
+    const pending = transactions.filter((t) => t.status === 'pending');
+    const totalVerifiedAmount = successful.reduce((s, t) => s + Number(t.amount || 0), 0);
+    return { total: transactions.length, successful: successful.length, pending: pending.length, totalVerifiedAmount };
+  }, [transactions]);
 
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
+  const quickGrid = [
+    { icon: QrCode, title: 'Scan & Verify', desc: 'Scan QR or upload image', path: '/qr-scanner', accent: 'bg-teal-600 text-white' },
+    { icon: FileText, title: 'Upload Invoice', desc: 'OCR & change detective', path: '/invoice-scanner', accent: 'bg-purple-600 text-white' },
+    { icon: SearchCheck, title: 'Verify Payment Link', desc: 'Scam & URL detective', path: '/scam-detective', accent: 'bg-slate-900 dark:bg-cyan-600 text-white' },
+    { icon: Smartphone, title: 'Pay Using UPI', desc: 'PhonePe, GPay, Paytm', path: '/qr-scanner?tab=manual', accent: 'bg-teal-50 dark:bg-teal-500/20 text-teal-700 dark:text-teal-300' },
+    { icon: History, title: 'Transaction History', desc: 'TrustLedger & receipts', path: '/transaction-history', accent: 'bg-purple-50 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300' },
+    { icon: Repeat, title: 'Fraud Protection', desc: 'Subscription watchdog', path: '/subscriptions', accent: 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300' },
+    { icon: ShieldAlert, title: 'Security Center', desc: `${openAlerts} open risk alert(s)`, path: '/security-center', accent: 'bg-red-50 dark:bg-red-500/20 text-red-700 dark:text-red-300' },
+    { icon: User, title: 'Profile & Settings', desc: 'Passkeys & preferences', path: '/profile', accent: 'bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-white' },
+  ];
+
   return (
-    <Layout title="Dashboard">
+    <Layout title="BioPay Nexus">
       <div className="space-y-6">
-        {/* Greeting */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        {/* Welcome Banner */}
+        <div className="glass-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-l-4 border-l-teal-600">
           <div>
-            <h2 className="text-2xl font-bold text-white">{greeting}, {user?.name?.split(' ')[0] || 'User'} 👋</h2>
-            <p className="text-white/50 text-sm mt-1">Here's your financial overview</p>
-          </div>
-          <div className="flex gap-3">
-            <button onClick={() => navigate('/qr-scanner')} className="btn-primary flex items-center gap-2 text-sm py-2.5 px-4">
-              <QrCode className="w-4 h-4" /> Scan QR
-            </button>
-            <button onClick={() => navigate('/invoice-scanner')} className="btn-secondary flex items-center gap-2 text-sm py-2.5 px-4">
-              <FileText className="w-4 h-4" /> Upload Invoice
-            </button>
-          </div>
-        </div>
-
-        {/* Demo notice */}
-        <div className="bg-yellow-500/5 border border-yellow-500/20 rounded-xl px-4 py-3 flex items-center gap-2 text-yellow-400 text-xs">
-          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-          <span><strong>Demo Mode:</strong> All transactions are simulated. No real payments are processed.</span>
-        </div>
-
-        {/* Stat cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'Total Payments', value: `₹${total.toLocaleString('en-IN')}`, sub: `${successful} successful`, icon: IndianRupee, color: 'cyan', trend: '+12%' },
-            { label: 'Successful', value: successful, sub: 'transactions', icon: CheckCircle, color: 'green', trend: '+3' },
-            { label: 'Pending', value: pending, sub: 'in progress', icon: Clock, color: 'yellow', trend: '' },
-            { label: 'Failed', value: failed, sub: 'transactions', icon: XCircle, color: 'red', trend: '' },
-          ].map(({ label, value, sub, icon: Icon, color, trend }) => (
-            <div key={label} className="stat-card group">
-              <div className={`absolute inset-0 bg-gradient-to-br from-${color}-500/5 to-transparent rounded-2xl`} />
-              <div className="relative">
-                <div className="flex items-center justify-between mb-3">
-                  <div className={`w-10 h-10 rounded-xl bg-${color}-500/15 border border-${color}-500/20 flex items-center justify-center`}>
-                    <Icon className={`w-5 h-5 text-${color}-400`} />
-                  </div>
-                  {trend && <span className="text-xs text-green-400 font-medium flex items-center gap-0.5"><ArrowUpRight className="w-3 h-3" />{trend}</span>}
-                </div>
-                <div className="text-2xl font-black text-white">{value}</div>
-                <div className="text-white/50 text-xs mt-0.5">{label}</div>
-                <div className="text-white/30 text-xs">{sub}</div>
-              </div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-cyan-400">
+              Verify First. Pay with Confidence.
             </div>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-0.5">
+              {greeting}, {user?.name?.split(' ')[0] || 'User'}
+            </h2>
+            <p className="text-slate-600 dark:text-white/60 text-xs sm:text-sm mt-1">
+              Verify any QR code, invoice, or payment link before launching PhonePe, Google Pay, or Paytm.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              onClick={() => navigate('/profile')}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-white/10 text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/15"
+            >
+              <Fingerprint className={`w-4 h-4 ${user?.biometricEnabled ? 'text-emerald-600' : 'text-amber-600'}`} />
+              <span>{user?.biometricEnabled ? 'Passkey Active' : 'Setup BioAuth'}</span>
+            </button>
+            <button
+              onClick={() => navigate('/evidence-vault')}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-purple-50 dark:bg-purple-500/15 border border-purple-200 dark:border-purple-500/30 text-xs font-semibold text-purple-700 dark:text-purple-300"
+            >
+              <FolderLock className="w-4 h-4" /> Evidence Vault
+            </button>
+          </div>
+        </div>
+
+        {/* 8-Tile Universal Action Hub */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+          {quickGrid.map(({ icon: Icon, title, desc, path, accent }) => (
+            <button
+              key={title}
+              onClick={() => navigate(path)}
+              className="glass-card-hover p-4 text-left flex flex-col justify-between gap-3 group"
+            >
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${accent}`}>
+                <Icon className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-teal-700 dark:group-hover:text-cyan-400 transition-colors">
+                  {title}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-white/50 mt-0.5">{desc}</div>
+              </div>
+            </button>
           ))}
         </div>
 
-        {/* Charts row */}
-        <div className="grid lg:grid-cols-3 gap-6">
-          {/* Area chart */}
-          <div className="lg:col-span-2 glass-card p-6">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h3 className="text-white font-semibold">Payment Activity</h3>
-                <p className="text-white/40 text-xs">Last 7 days</p>
-              </div>
-              <Activity className="w-5 h-5 text-cyan-400" />
+        {/* Security Status & Demo Scenarios Strip */}
+        <div className="grid sm:grid-cols-3 gap-4">
+          <div className="stat-card">
+            <div className="text-xs text-slate-500 dark:text-white/50">Security Status</div>
+            <div className="flex items-center gap-2 mt-1.5">
+              <ShieldCheck className="w-5 h-5 text-emerald-600" />
+              <span className="text-base font-bold text-slate-900 dark:text-white">FraudShield Active</span>
             </div>
-            <ResponsiveContainer width="100%" height={200}>
-              <AreaChart data={chartData}>
-                <defs>
-                  <linearGradient id="colorAmt" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff08" />
-                <XAxis dataKey="name" tick={{ fill: '#ffffff50', fontSize: 11 }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fill: '#ffffff50', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={v => v > 0 ? `₹${(v/1000).toFixed(0)}k` : '0'} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#0a1628', border: '1px solid #ffffff15', borderRadius: '12px', color: '#fff' }}
-                  formatter={v => [`₹${v.toLocaleString('en-IN')}`, 'Amount']}
-                />
-                <Area type="monotone" dataKey="amount" stroke="#06b6d4" strokeWidth={2} fill="url(#colorAmt)" />
-              </AreaChart>
-            </ResponsiveContainer>
+            <div className="text-[11px] text-slate-500 dark:text-white/45 mt-1">
+              {stats.successful} verified • {stats.pending} pending • {openAlerts} open alerts
+            </div>
           </div>
 
-          {/* Pie chart */}
-          <div className="glass-card p-6">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h3 className="text-white font-semibold">Status Overview</h3>
-                <p className="text-white/40 text-xs">All time</p>
-              </div>
-              <PieChart className="w-5 h-5 text-cyan-400" />
+          <div className="stat-card">
+            <div className="text-xs text-slate-500 dark:text-white/50">Verified Volume (Demo)</div>
+            <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
+              ₹{stats.totalVerifiedAmount.toLocaleString('en-IN')}
             </div>
-            <ResponsiveContainer width="100%" height={160}>
-              <RePieChart>
-                <Pie data={pieData} cx="50%" cy="50%" innerRadius={45} outerRadius={70} paddingAngle={4} dataKey="value">
-                  {pieData.map((_, i) => (
-                    <Cell key={i} fill={['#10b981', '#f59e0b', '#ef4444'][i]} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={{ backgroundColor: '#0a1628', border: '1px solid #ffffff15', borderRadius: '12px', color: '#fff' }} />
-              </RePieChart>
-            </ResponsiveContainer>
-            <div className="flex flex-wrap justify-center gap-3 mt-2">
-              {[{ label: 'Success', color: 'bg-green-400' }, { label: 'Pending', color: 'bg-yellow-400' }, { label: 'Failed', color: 'bg-red-400' }].map(({ label, color }) => (
-                <div key={label} className="flex items-center gap-1.5">
-                  <div className={`w-2 h-2 rounded-full ${color}`} />
-                  <span className="text-white/50 text-xs">{label}</span>
-                </div>
-              ))}
+            <div className="text-[11px] text-slate-500 dark:text-white/45 mt-1">
+              {stats.total} total TrustLedger records
             </div>
           </div>
+
+          <button
+            onClick={() => navigate('/demo')}
+            className="stat-card text-left hover:border-purple-400 transition-all flex items-center justify-between"
+          >
+            <div>
+              <div className="text-xs font-semibold text-purple-700 dark:text-purple-300">Hackathon Demo Suite</div>
+              <div className="text-base font-bold text-slate-900 dark:text-white mt-1">Try Test Scenarios</div>
+              <div className="text-[11px] text-slate-500 dark:text-white/45 mt-0.5">Fake QR, Altered Invoice &amp; UPI Launch</div>
+            </div>
+            <PlayCircle className="w-7 h-7 text-purple-600 flex-shrink-0" />
+          </button>
         </div>
 
-        {/* Risk + Quick actions row */}
-        <div className="grid lg:grid-cols-3 gap-6">
-          {/* Risk overview */}
-          <div className="glass-card p-6">
-            <div className="flex items-center justify-between mb-5">
-              <h3 className="text-white font-semibold">Risk Overview</h3>
-              <Shield className="w-5 h-5 text-cyan-400" />
-            </div>
-            <div className="space-y-3">
-              {riskData.map(({ name, value, color }) => (
-                <div key={name}>
-                  <div className="flex justify-between text-xs mb-1">
-                    <span className="text-white/60">{name} Risk</span>
-                    <span className="text-white font-medium">{value}</span>
-                  </div>
-                  <div className="h-2 bg-white/5 rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-700"
-                      style={{ width: `${transactions.length ? (value / transactions.length) * 100 : 0}%`, backgroundColor: color }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="mt-4 bg-green-500/10 border border-green-500/20 rounded-xl p-3 flex items-center gap-2">
-              <Shield className="w-4 h-4 text-green-400" />
-              <span className="text-green-400 text-xs">AI risk analysis active</span>
-            </div>
-          </div>
-
-          {/* Quick actions */}
-          <div className="glass-card p-6">
-            <h3 className="text-white font-semibold mb-5">Quick Actions</h3>
-            <div className="space-y-3">
-              {[
-                { icon: QrCode, label: 'Scan QR Code', sub: 'Camera or upload', path: '/qr-scanner', color: 'cyan' },
-                { icon: FileText, label: 'Upload Invoice', sub: 'PDF or image OCR', path: '/invoice-scanner', color: 'blue' },
-                { icon: Fingerprint, label: 'Biometric Setup', sub: 'WebAuthn security', path: '/biometric-verification', color: 'purple' },
-              ].map(({ icon: Icon, label, sub, path, color }) => (
-                <button
-                  key={path}
-                  onClick={() => navigate(path)}
-                  className={`w-full flex items-center gap-4 p-3 rounded-xl bg-${color}-500/5 border border-${color}-500/15 hover:bg-${color}-500/10 hover:border-${color}-500/30 transition-all group`}
-                >
-                  <div className={`w-9 h-9 rounded-lg bg-${color}-500/15 flex items-center justify-center`}>
-                    <Icon className={`w-4 h-4 text-${color}-400`} />
-                  </div>
-                  <div className="flex-1 text-left">
-                    <div className="text-white text-sm font-medium">{label}</div>
-                    <div className="text-white/40 text-xs">{sub}</div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-white/30 group-hover:text-white/60" />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Biometric status */}
-          <div className="glass-card p-6">
-            <h3 className="text-white font-semibold mb-5">Security Status</h3>
-            <div className="text-center py-4">
-              <div className="relative inline-block">
-                <div className="w-20 h-20 rounded-full bg-purple-500/10 border-2 border-purple-500/30 flex items-center justify-center mx-auto mb-4 animate-pulse-slow">
-                  <Fingerprint className="w-10 h-10 text-purple-400" />
-                </div>
-              </div>
-              <div className="text-white font-semibold mb-1">Biometric Auth</div>
-              <div className="badge-medium inline-block mb-4">Setup Required</div>
-              <button onClick={() => navigate('/biometric-verification')} className="btn-primary w-full text-sm py-2.5 flex items-center justify-center gap-2">
-                <Zap className="w-4 h-4" /> Enable Now
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Recent transactions */}
-        <div className="glass-card p-6">
-          <div className="flex items-center justify-between mb-5">
-            <h3 className="text-white font-semibold">Recent Transactions</h3>
-            <button onClick={() => navigate('/transaction-history')} className="text-cyan-400 text-sm hover:text-cyan-300 flex items-center gap-1">
-              View all <ChevronRight className="w-4 h-4" />
+        {/* Recent Transactions */}
+        <div className="glass-card p-5 sm:p-6">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-slate-900 dark:text-white font-bold text-base">Recent Transactions</h3>
+            <button onClick={() => navigate('/transaction-history')} className="text-xs font-semibold text-teal-700 dark:text-cyan-400 hover:underline flex items-center gap-1">
+              View All <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="space-y-3">
-            {transactions.slice(0, 5).map((txn) => (
-              <div key={txn.id} className="flex items-center gap-4 p-3 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
-                onClick={() => navigate(`/receipt/${txn.id}`)}>
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${txn.status === 'success' ? 'bg-green-500/10' : txn.status === 'pending' ? 'bg-yellow-500/10' : 'bg-red-500/10'}`}>
-                  <StatusIcon status={txn.status} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-white text-sm font-medium truncate">{txn.recipient}</div>
-                  <div className="text-white/40 text-xs">{txn.type} • {format(new Date(txn.date), 'MMM d, yyyy')}</div>
-                </div>
-                <div className="text-right flex-shrink-0">
-                  <div className="text-white font-semibold text-sm">₹{txn.amount.toLocaleString('en-IN')}</div>
-                  <div className="flex items-center gap-1 justify-end mt-0.5">
-                    <StatusBadge status={txn.status} />
-                    <RiskBadge level={txn.riskLevel} />
+
+          {loading ? (
+            <div className="py-8 text-center text-slate-400 text-sm">Loading recent activity...</div>
+          ) : transactions.length === 0 ? (
+            <div className="py-8 text-center text-slate-400 text-sm">No transactions yet. Tap Scan &amp; Verify to start.</div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-white/5">
+              {transactions.slice(0, 5).map((txn) => (
+                <div
+                  key={txn.id}
+                  onClick={() => navigate(`/receipt/${txn.id}`)}
+                  className="py-3 flex items-center gap-3.5 hover:bg-slate-50 dark:hover:bg-white/[0.03] px-2 -mx-2 rounded-xl transition-colors cursor-pointer"
+                >
+                  <div className="w-10 h-10 rounded-full bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 flex items-center justify-center font-bold text-sm flex-shrink-0">
+                    {txn.recipient?.charAt(0) || 'P'}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">{txn.recipient}</span>
+                      {txn.feeProofStatus === 'VERIFIED' && (
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-white/45 truncate">
+                      {txn.type} • {format(new Date(txn.date), 'MMM d, h:mm a')}
+                    </div>
+                  </div>
+                  <div className="text-right flex-shrink-0">
+                    <div className="text-sm font-bold text-slate-900 dark:text-white">
+                      ₹{Number(txn.amount).toLocaleString('en-IN')}
+                    </div>
+                    <div className="flex items-center justify-end gap-1 text-[11px] mt-0.5">
+                      {txn.status === 'successful' ? <CheckCircle className="w-3 h-3 text-emerald-600" /> :
+                       txn.status === 'pending' ? <Clock className="w-3 h-3 text-amber-600" /> :
+                       <XCircle className="w-3 h-3 text-red-600" />}
+                      <span className="capitalize text-slate-500 dark:text-white/50">{txn.status}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </Layout>
