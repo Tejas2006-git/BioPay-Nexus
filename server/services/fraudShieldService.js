@@ -145,11 +145,17 @@ export function assessTransactionRisk({
     }
   }
 
-  // 7. Contextual Late-Night Signal (minor factor only when other risk indicators exist)
-  const hour = new Date().getHours();
-  if ((hour >= 23 || hour < 5) && score >= 15) {
+  // 7. Contextual Late-Night Signal in IST (12:00 AM – 5:00 AM Asia/Kolkata)
+  const istHour = Number(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      hour12: false,
+    }).format(new Date())
+  ) % 24;
+  if (istHour >= 0 && istHour < 5 && score >= 15) {
     score += 5;
-    reasons.push('Contextual note: transaction initiated during late-night hours (23:00–05:00).');
+    reasons.push('Contextual note: transaction initiated during late-night hours (00:00–05:00 IST).');
     indicators.push('OFF_HOURS_ACTIVITY');
   }
 
