@@ -145,11 +145,11 @@ export function assessTransactionRisk({
     }
   }
 
-  // 7. Unusual Late-Night Pattern
+  // 7. Contextual Late-Night Signal (minor factor only when other risk indicators exist)
   const hour = new Date().getHours();
-  if (hour >= 23 || hour < 5) {
-    score += 10;
-    reasons.push('Transaction initiated during late-night hours (23:00–05:00).');
+  if ((hour >= 23 || hour < 5) && score >= 15) {
+    score += 5;
+    reasons.push('Contextual note: transaction initiated during late-night hours (23:00–05:00).');
     indicators.push('OFF_HOURS_ACTIVITY');
   }
 
