@@ -23,9 +23,18 @@ export const analyzeRisk = (amount, recipient, upiId = '') => {
   // UPI format check
   if (upiId && !upiId.includes('@')) { score += 20; risks.push('UPI ID format appears invalid or malformed'); }
 
-  // Time-based risk (late night)
-  const hour = new Date().getHours();
-  if (hour >= 23 || hour < 5) { score += 15; risks.push('Transaction initiated during unusual hours (late night)'); }
+  // Time-based contextual signal in IST (12:00 AM – 5:00 AM Asia/Kolkata)
+  const istHour = Number(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      hour12: false,
+    }).format(new Date())
+  ) % 24;
+  if (istHour >= 0 && istHour < 5 && score >= 15) {
+    score += 5;
+    risks.push('Contextual note: transaction initiated during late-night hours (00:00–05:00 IST)');
+  }
 
   score = Math.min(score, 100);
   let level, color;
