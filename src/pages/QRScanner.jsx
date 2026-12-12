@@ -1,6 +1,6 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Html5QrcodeScanner } from 'html5-qrcode';
+import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
   QrCode, Upload, Camera, AlertCircle, ArrowRight, X,
@@ -149,37 +149,178 @@ export default function QRScanner() {
     }
   };
 
-  useEffect(() => {
-    if (scanning && mode === 'camera') {
-      const scanner = new Html5QrcodeScanner('qr-reader', {
-        fps: 12,
-        qrbox: { width: 250, height: 250 },
-        aspectRatio: 1,
-        showTorchButtonIfSupported: true,
-      }, false);
+  const [cameraStatus, setCameraStatus] = useState('idle'); // idle | initializing | waiting_permission | scanning | detected | error
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+  const rafRef = useRef(null);
+  const activeScanRef = useRef(false);
 
-      scanner.render(
-        async (decodedText) => {
-          setScanning(false);
-          scanner.clear().catch(() => {});
-          scannerRef.current = null;
-          setError('');
-          await handleDecodedTexts([{ text: decodedText, engine: 'Live Camera', preprocessing: 'Stream' }], 'QR code scanned from camera.');
-        },
-        () => {}
-      );
-      scannerRef.current = scanner;
-      return () => { scanner.clear().catch(() => {}); };
+  const stopCamera = useCallback(() => {
+    activeScanRef.current = false;
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
-  }, [scanning, mode]);
-
-  const stopCamera = () => {
-    if (scannerRef.current) {
-      scannerRef.current.clear().catch(() => {});
-      scannerRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
     }
     setScanning(false);
-  };
+    setCameraStatus('idle');
+  }, []);
+
+  useEffect(() => {
+    if (!scanning || mode !== 'camera') {
+      return undefined;
+    }
+
+    let cancelled = false;
+    activeScanRef.current = true;
+    setCameraStatus('waiting_permission');
+
+    const startCameraAndScan = async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraStatus('error');
+        setError('Camera API is not supported in this browser or requires HTTPS.');
+        setScanning(false);
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+
+        setCameraStatus('initializing');
+        video.srcObject = stream;
+        video.setAttribute('playsinline', 'true');
+
+        await new Promise((resolve) => {
+          if (video.readyState >= 1) {
+            resolve();
+          } else {
+            video.onloadedmetadata = () => resolve();
+          }
+        });
+
+        await video.play();
+        if (cancelled) return;
+
+        setCameraStatus('scanning');
+
+        const barcodeDetector =
+          typeof window !== 'undefined' && 'BarcodeDetector' in window
+            ? new window.BarcodeDetector({ formats: ['qr_code'] })
+            : null;
+
+        let frameCount = 0;
+
+        const scanFrame = async () => {
+          if (!activeScanRef.current || cancelled) return;
+          const v = videoRef.current;
+          const canvas = canvasRef.current;
+
+          if (v && canvas && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            if (canvas.width !== v.videoWidth || canvas.height !== v.videoHeight) {
+              canvas.width = v.videoWidth;
+              canvas.height = v.videoHeight;
+            }
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+
+            let detectedText = null;
+            let engineName = 'jsQR (Live)';
+
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const code = jsQR(imageData.data, imageData.width, imageData.height, {
+              inversionAttempts: 'attemptBoth',
+            });
+            if (code?.data) {
+              detectedText = code.data;
+            } else if (barcodeDetector && frameCount % 3 === 0) {
+              try {
+                const barcodes = await barcodeDetector.detect(canvas);
+                if (barcodes?.[0]?.rawValue) {
+                  detectedText = barcodes[0].rawValue;
+                  engineName = 'BarcodeDetector (Live)';
+                }
+              } catch {
+                // Ignore BarcodeDetector frame errors
+              }
+            }
+
+            frameCount += 1;
+
+            if (detectedText && activeScanRef.current) {
+              activeScanRef.current = false;
+              setCameraStatus('detected');
+              if (streamRef.current) {
+                streamRef.current.getTracks().forEach((t) => t.stop());
+                streamRef.current = null;
+              }
+              setScanning(false);
+              setError('');
+              await handleDecodedTexts(
+                [{ text: detectedText, engine: engineName, preprocessing: 'Live Stream' }],
+                'QR code detected from live camera.'
+              );
+              return;
+            }
+          }
+
+          if (activeScanRef.current && !cancelled) {
+            rafRef.current = requestAnimationFrame(scanFrame);
+          }
+        };
+
+        rafRef.current = requestAnimationFrame(scanFrame);
+      } catch (err) {
+        if (cancelled) return;
+        setCameraStatus('error');
+        setScanning(false);
+        const msg =
+          err?.name === 'NotAllowedError'
+            ? 'Camera permission denied. Please allow camera access in your browser settings or upload a QR image instead.'
+            : err?.name === 'NotFoundError'
+            ? 'No camera device was found on this device. Please upload a QR image instead.'
+            : `Could not start camera (${err?.message || 'Unknown error'}).`;
+        setError(msg);
+      }
+    };
+
+    startCameraAndScan();
+
+    return () => {
+      cancelled = true;
+      activeScanRef.current = false;
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+  }, [scanning, mode]);
 
   const processFile = async (file) => {
     if (!file) return;
@@ -374,7 +515,28 @@ export default function QRScanner() {
                   </div>
                 ) : (
                   <div>
-                    <div id="qr-reader" className="w-full" />
+                    <div className="relative rounded-2xl overflow-hidden bg-slate-950 aspect-video max-h-80 flex items-center justify-center">
+                      <video
+                        ref={videoRef}
+                        playsInline
+                        muted
+                        autoPlay
+                        className="w-full h-full object-cover"
+                      />
+                      <canvas ref={canvasRef} className="hidden" />
+                      {/* Alignment Guide Overlay */}
+                      <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                        <div className="w-48 h-48 sm:w-56 sm:h-56 border-2 border-teal-400/80 rounded-2xl shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] relative">
+                          <div className="absolute inset-x-2 top-1/2 h-0.5 bg-teal-400/70 animate-pulse" />
+                        </div>
+                      </div>
+                      <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-slate-900/80 text-white text-xs font-medium flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-teal-400 animate-pulse" />
+                        {cameraStatus === 'waiting_permission' && 'Waiting for camera permission...'}
+                        {cameraStatus === 'initializing' && 'Initializing camera...'}
+                        {cameraStatus === 'scanning' && 'Scanning for QR code...'}
+                      </div>
+                    </div>
                     <button onClick={stopCamera} className="btn-secondary w-full mt-4 flex items-center justify-center gap-2 text-sm">
                       <X className="w-4 h-4" /> Stop Camera
                     </button>
