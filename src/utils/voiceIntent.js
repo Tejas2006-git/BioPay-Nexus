@@ -1,5 +1,5 @@
-// Rule-based intent recognition for BioPay Voice Assistant.
-// Transparently uses deterministic pattern matching (no external LLM).
+// Context-aware, stateful conversational engine for BioPay Voice.
+// Uses deterministic NLU + slot-filling dialogue management (no external LLM).
 
 const SPOKEN_NUMBERS = {
   hundred: 100,
@@ -16,7 +16,11 @@ const SPOKEN_NUMBERS = {
   eight: 8,
   nine: 9,
   ten: 10,
+  eleven: 11,
+  twelve: 12,
+  fifteen: 15,
   twenty: 20,
+  twentyfive: 25,
   thirty: 30,
   forty: 40,
   fifty: 50,
@@ -26,10 +30,6 @@ const SPOKEN_NUMBERS = {
   ninety: 90,
 };
 
-/**
- * Detects if the user is attempting to speak or enter a UPI PIN / MPIN / ATM PIN.
- * Never logs or returns the actual PIN digits.
- */
 export function containsSpokenPin(text) {
   if (!text) return false;
   const lower = text.toLowerCase();
@@ -40,25 +40,21 @@ export function containsSpokenPin(text) {
   );
 }
 
-/**
- * Redacts any 4-6 digit sequences when PIN-related keywords appear so PINs are never stored in chat history.
- */
 export function redactPinFromText(text) {
   if (!containsSpokenPin(text)) return text;
   return text.replace(/\b\d{4,6}\b/g, '••••');
 }
 
-/**
- * Extracts numeric amount from digits (₹2,000, 2000) or simple spoken English words ("two thousand rupees").
- */
 export function extractAmount(text) {
+  if (!text) return null;
   const digitMatch = text.match(/(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i);
   if (digitMatch) {
     const val = parseFloat(digitMatch[1].replace(/,/g, ''));
     if (!Number.isNaN(val) && val > 0) return val;
   }
 
-  const words = text.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/);
+  const normalized = text.toLowerCase().replace(/-/g, ' ').replace(/[^a-z\s]/g, ' ');
+  const words = normalized.split(/\s+/).filter(Boolean);
   let total = 0;
   let current = 0;
   let found = false;
@@ -80,111 +76,284 @@ export function extractAmount(text) {
   return found && total > 0 ? total : null;
 }
 
+export function extractUpiId(text) {
+  const match = (text || '').match(/\b([a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+)\b/);
+  return match ? match[1] : null;
+}
+
 /**
- * Parses a natural-language voice or text command into an actionable BioPay intent.
+ * Processes a user utterance given the current conversation state.
+ * Returns { reply, nextState, action? }
+ * Possible actions:
+ *  - { type: 'NAVIGATE', route: string }
+ *  - { type: 'RUN_RISK_CHECK', payment: { merchantName, recipientUpiId, amount } }
+ *  - { type: 'OPEN_CONFIRMATION', payment: object }
+ *  - { type: 'FETCH_TRANSACTIONS', filter?: 'suspicious' }
+ *  - { type: 'FETCH_SUBSCRIPTIONS' }
+ *  - { type: 'FETCH_SECURITY_ALERTS' }
  */
-export function parseVoiceIntent(rawText) {
+export function processConversationTurn(rawText, state = { stage: 'idle', pendingPayment: null }) {
   const text = (rawText || '').trim();
   const lower = text.toLowerCase();
 
   if (!text) {
-    return { type: 'EMPTY', reply: 'Please say a command or type your request.' };
+    return {
+      reply: "I didn't catch that. Could you please say it again?",
+      nextState: state,
+    };
   }
 
   // 1. Critical Security: Refuse spoken UPI PINs immediately
   if (containsSpokenPin(text)) {
     return {
-      type: 'PIN_REFUSAL',
       reply:
-        'For your security, never share your UPI PIN through voice or with BioPay Nexus. I can help you verify the payment and complete a simulated transaction using secure confirmation.',
+        'For your security, never share your UPI PIN with me or through voice. I will never ask for it. Let us use secure authentication instead.',
+      nextState: state,
+      variant: 'danger',
     };
   }
 
-  // 2. Greeting
-  if (/^(hi|hello|hey|namaste)\b.*\b(biopay|voice)?/i.test(lower) && lower.length < 30) {
+  // 2. Cancellation at any time
+  if (/\b(cancel|stop|never mind|nevermind|forget it|abort)\b/i.test(lower) && state.pendingPayment) {
     return {
-      type: 'GREETING',
+      reply: "Sure. I've cancelled the pending simulated payment request. How else can I help you?",
+      nextState: { stage: 'idle', pendingPayment: null },
+    };
+  }
+
+  // 3. Amount modification mid-conversation ("Actually, make it three thousand")
+  if (
+    state.pendingPayment &&
+    /\b(actually|make it|change|update|instead)\b/i.test(lower) &&
+    extractAmount(text)
+  ) {
+    const newAmount = extractAmount(text);
+    const updated = { ...state.pendingPayment, amount: newAmount };
+    return {
+      reply: `No problem. I'll update the amount to ₹${newAmount.toLocaleString('en-IN')} for ${updated.merchantName} and recheck the payment.`,
+      nextState: { ...state, stage: 'checking', pendingPayment: updated },
+      action: { type: 'RUN_RISK_CHECK', payment: updated },
+    };
+  }
+
+  // 4. Slot-filling: awaiting merchant name
+  if (state.stage === 'awaiting_merchant') {
+    const merchantName = text.replace(/^(it'?s|to|for|paying)\s+/i, '').trim();
+    const nextPayment = { ...(state.pendingPayment || {}), merchantName };
+    return {
+      reply: `Got it, ${merchantName}. How much would you like to pay?`,
+      nextState: { stage: 'awaiting_amount', pendingPayment: nextPayment },
+    };
+  }
+
+  // 5. Slot-filling: awaiting amount
+  if (state.stage === 'awaiting_amount') {
+    const amt = extractAmount(text);
+    if (!amt) {
+      return {
+        reply: 'Could you please tell me the payment amount in rupees?',
+        nextState: state,
+      };
+    }
+    const nextPayment = { ...(state.pendingPayment || {}), amount: amt };
+    if (!nextPayment.recipientUpiId) {
+      return {
+        reply: `Okay, ₹${amt.toLocaleString('en-IN')} for ${nextPayment.merchantName}. Do you have their QR code or recipient UPI ID?`,
+        nextState: { stage: 'awaiting_upi_or_qr', pendingPayment: nextPayment },
+      };
+    }
+    return {
+      reply: `Okay. I have ${nextPayment.merchantName}, ${nextPayment.recipientUpiId}, and ₹${amt.toLocaleString('en-IN')}. Let me check the payment details and risk indicators.`,
+      nextState: { stage: 'checking', pendingPayment: nextPayment },
+      action: { type: 'RUN_RISK_CHECK', payment: nextPayment },
+    };
+  }
+
+  // 6. Slot-filling: awaiting UPI ID or QR code
+  if (state.stage === 'awaiting_upi_or_qr') {
+    if (/\b(qr|scan)\b/i.test(lower)) {
+      return {
+        reply: "Great! Let's open Scan & Verify so you can scan the QR code and check the recipient details before proceeding.",
+        nextState: { stage: 'idle', pendingPayment: state.pendingPayment },
+        action: { type: 'NAVIGATE', route: '/qr-scanner' },
+      };
+    }
+    const upi = extractUpiId(text);
+    if (upi) {
+      const nextPayment = { ...(state.pendingPayment || {}), recipientUpiId: upi };
+      return {
+        reply: `Thanks. I have ${nextPayment.merchantName}, ${upi}, and ₹${nextPayment.amount.toLocaleString('en-IN')}. Let me check the payment details and risk indicators.`,
+        nextState: { stage: 'checking', pendingPayment: nextPayment },
+        action: { type: 'RUN_RISK_CHECK', payment: nextPayment },
+      };
+    }
+    if (/\b(no|don'?t|not)\b/i.test(lower)) {
+      const slug = (state.pendingPayment?.merchantName || 'merchant')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 16) || 'merchant';
+      const nextPayment = { ...(state.pendingPayment || {}), recipientUpiId: `${slug}@okaxis` };
+      return {
+        reply: `No problem. I'll run a preliminary check for ${nextPayment.merchantName} using ${nextPayment.recipientUpiId} for ₹${nextPayment.amount.toLocaleString('en-IN')}.`,
+        nextState: { stage: 'checking', pendingPayment: nextPayment },
+        action: { type: 'RUN_RISK_CHECK', payment: nextPayment },
+      };
+    }
+    return {
+      reply: 'Please share their UPI ID (for example, abc@okaxis) or say "I have a QR code".',
+      nextState: state,
+    };
+  }
+
+  // 7. Confirmation follow-up ("Yes", "Proceed", "Do that") when a payment is ready
+  if (
+    state.stage === 'ready_for_review' &&
+    state.pendingPayment &&
+    /\b(yes|yeah|sure|proceed|confirm|go ahead|do that|okay|ok)\b/i.test(lower)
+  ) {
+    return {
+      reply: 'Opening the payment confirmation screen so you can authenticate with your passkey and confirm the simulated payment.',
+      nextState: { stage: 'idle', pendingPayment: null },
+      action: { type: 'OPEN_CONFIRMATION', payment: state.pendingPayment },
+    };
+  }
+
+  // 8. Casual Greetings
+  if (/^(hi|hello|hey|namaste|good\s*(morning|afternoon|evening))\b/i.test(lower) && lower.length < 40) {
+    return {
+      reply: 'Hey! Good to hear from you. How can I help you stay safe with your payments today?',
+      nextState: state,
+    };
+  }
+
+  // 9. Capabilities & Help
+  if (/\b(what can you do|help me|how do you work|who are you|protect me)\b/i.test(lower)) {
+    return {
       reply:
-        'Hello! I am BioPay Voice, your rule-based payment safety assistant. You can ask me to scan a QR code, compare invoices, check subscriptions, view suspicious activities, or verify a simulated payment like "Pay ABC Services 2000 rupees".',
+        'I can help you check suspicious QR codes, compare invoices for tampering, detect scam messages, monitor subscriptions, and review payment risks before you pay. You can simply talk to me naturally.',
+      nextState: state,
     };
   }
 
-  // 3. Payment intent: "pay <merchant> <amount>"
-  const payMatch = text.match(/\bpay\s+([a-z0-9\s.&'-]+?)(?:\s+(?:₹|rs\.?|inr|rupees?)?\s*[\d,]+|\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|lac))/i);
-  if (/\bpay\b/i.test(lower) && (payMatch || extractAmount(text))) {
-    const amount = extractAmount(text) || 0;
-    let merchant = payMatch ? payMatch[1].trim() : 'Merchant';
-    merchant = merchant.replace(/\b(to|for|rs|inr|rupees?)\b/gi, '').trim() || 'Merchant';
-    const upiSlug = merchant.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18) || 'merchant';
+  // 10. Educational / Financial Questions
+  if (/\bwhat is an invoice\b/i.test(lower)) {
     return {
-      type: 'PAYMENT_VERIFY',
-      merchantName: merchant,
-      recipientUpiId: `${upiSlug}@okaxis`,
-      amount,
+      reply:
+        'An invoice is a payment bill from a merchant or institution showing the recipient, amount, invoice number, and due date. Fraudsters sometimes alter the amount or UPI ID before forwarding it.',
+      nextState: state,
+    };
+  }
+  if (/\b(how.*detect.*fake invoice|invoice.*tamper|why.*second invoice)\b/i.test(lower)) {
+    return {
+      reply:
+        'BioPay Nexus extracts text from both your original and received invoices using OCR, compares every field like amount and UPI ID, and also checks ECDSA P-256 digital signatures when available.',
+      nextState: state,
     };
   }
 
-  // 4. Navigation intents
+  // 11. New Payment / Fee Intent
+  if (/\b(pay|send money|transfer|college fee|fees)\b/i.test(lower)) {
+    const amount = extractAmount(text);
+    const upi = extractUpiId(text);
+    const payMatch = text.match(
+      /\bpay\s+([a-z0-9\s.&'-]+?)(?:\s+(?:₹|rs\.?|inr|rupees?)?\s*[\d,]+|\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|lac)|$)/i
+    );
+    let merchant = payMatch ? payMatch[1].replace(/\b(to|for|my|the)\b/gi, '').trim() : '';
+
+    if (/\bcollege\s*fees?\b/i.test(lower) && !merchant) {
+      return {
+        reply: 'Sure! I can help you review your college fee payment. Which college are you paying?',
+        nextState: { stage: 'awaiting_merchant', pendingPayment: { amount, recipientUpiId: upi } },
+      };
+    }
+
+    if (!merchant) {
+      return {
+        reply: 'Sure, I can help you verify that payment. Who are you paying?',
+        nextState: { stage: 'awaiting_merchant', pendingPayment: { amount, recipientUpiId: upi } },
+      };
+    }
+
+    if (!amount && !upi) {
+      return {
+        reply: `Sure. Do you already have ${merchant}'s payment details or UPI ID?`,
+        nextState: { stage: 'awaiting_amount', pendingPayment: { merchantName: merchant } },
+      };
+    }
+
+    if (!amount) {
+      return {
+        reply: `Got it, ${merchant}. How much would you like to pay?`,
+        nextState: { stage: 'awaiting_amount', pendingPayment: { merchantName: merchant, recipientUpiId: upi } },
+      };
+    }
+
+    const finalUpi =
+      upi ||
+      `${merchant.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) || 'merchant'}@okaxis`;
+    const payment = { merchantName: merchant, recipientUpiId: finalUpi, amount };
+    return {
+      reply: `Okay. I have ${merchant}, ${finalUpi}, and ₹${amount.toLocaleString('en-IN')}. Let me check the payment details and risk indicators.`,
+      nextState: { stage: 'checking', pendingPayment: payment },
+      action: { type: 'RUN_RISK_CHECK', payment },
+    };
+  }
+
+  // 12. Live Data & Feature Actions
+  if (/\b(suspicious|flagged|risky).*(transaction|activity|activities|payment)\b/i.test(lower)) {
+    return {
+      reply: 'Let me check your recent suspicious activities and open the Security Center.',
+      nextState: state,
+      action: { type: 'FETCH_SECURITY_ALERTS' },
+    };
+  }
+  if (/\b(recent|my)\s*(transaction|transactions|history|payments)\b/i.test(lower)) {
+    return {
+      reply: 'Fetching your recent transactions from TrustLedger.',
+      nextState: state,
+      action: { type: 'FETCH_TRANSACTIONS' },
+    };
+  }
+  if (/\b(subscription|renewal|watchdog|highest subscription)\b/i.test(lower)) {
+    return {
+      reply: 'Checking your Subscription Watchdog records.',
+      nextState: state,
+      action: { type: 'FETCH_SUBSCRIPTIONS' },
+    };
+  }
   if (/\b(scan|qr)\b/i.test(lower)) {
     return {
-      type: 'NAVIGATE',
-      route: '/qr-scanner',
-      reply: 'Opening Scan & Verify so you can scan or upload a QR code for FraudShield inspection.',
+      reply: "Of course. Let's open Scan & Verify so you can scan or upload the QR code.",
+      nextState: state,
+      action: { type: 'NAVIGATE', route: '/qr-scanner' },
     };
   }
   if (/\b(invoice|compare|ocr)\b/i.test(lower)) {
     return {
-      type: 'NAVIGATE',
-      route: '/invoice-scanner',
-      reply: 'Opening Invoice OCR & Change Detective to compare your original and received invoices.',
+      reply: 'Opening Invoice OCR & Change Detective so you can compare your original and received invoices.',
+      nextState: state,
+      action: { type: 'NAVIGATE', route: '/invoice-scanner' },
     };
   }
-  if (/\b(subscription|watchdog|renewal)\b/i.test(lower)) {
+  if (/\b(evidence|vault|save.*report|save.*incident)\b/i.test(lower)) {
     return {
-      type: 'NAVIGATE',
-      route: '/subscriptions',
-      reply: 'Opening Subscription Watchdog to check your recurring payments and price-change alerts.',
-    };
-  }
-  if (/\b(evidence|vault|save.*suspicious)\b/i.test(lower)) {
-    return {
-      type: 'NAVIGATE',
-      route: '/evidence-vault',
-      reply: 'Opening the Fraud Evidence Vault where you can log incidents and export forensic reports.',
+      reply: 'Opening the Fraud Evidence Vault where you can save and export forensic incident reports.',
+      nextState: state,
+      action: { type: 'NAVIGATE', route: '/evidence-vault' },
     };
   }
   if (/\b(scam|sms|message|whatsapp|link)\b/i.test(lower)) {
     return {
-      type: 'NAVIGATE',
-      route: '/scam-detective',
-      reply: 'Opening Scam Message Detective to analyze suspicious SMS, WhatsApp messages, or payment links.',
-    };
-  }
-  if (/\b(suspicious|security|alert|risk|report)\b/i.test(lower)) {
-    return {
-      type: 'NAVIGATE',
-      route: '/security-center',
-      reply: 'Opening Security Center & TrustLedger to review alerts and your audit trail.',
-    };
-  }
-  if (/\b(transaction|history|recent|receipt)\b/i.test(lower)) {
-    return {
-      type: 'NAVIGATE',
-      route: '/transaction-history',
-      reply: 'Opening TrustLedger Transaction History.',
-    };
-  }
-  if (/\b(demo|scenario)\b/i.test(lower)) {
-    return {
-      type: 'NAVIGATE',
-      route: '/demo',
-      reply: 'Opening the Hackathon Demo Suite.',
+      reply: 'Opening Scam Message Detective so we can analyze that message or link.',
+      nextState: state,
+      action: { type: 'NAVIGATE', route: '/scam-detective' },
     };
   }
 
+  // 13. Natural conversational fallback (never "command not recognized")
   return {
-    type: 'UNKNOWN',
     reply:
-      'I did not recognize that command. Try saying "Scan this QR code", "Compare my two invoices", "Check my subscriptions", "Show suspicious activities", or "Pay ABC Services 2000 rupees".',
+      "I'm here to help you verify payments before you pay. Would you like to check a QR code, compare two invoices, analyze a suspicious message, or verify a payment?",
+    nextState: state,
   };
 }
